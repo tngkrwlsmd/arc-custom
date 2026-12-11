@@ -54,10 +54,8 @@ def main():
     raw=run(["gh","release","view",tag,"--repo",REPO,"--json","assets,isDraft"],True,env)
     check=json.loads(raw)
     if not check["isDraft"] or {a["name"] for a in check["assets"]}!={final.name,metadata.name,sha_file.name}:raise ValueError("Draft assets incomplete")
-    release_id=json.loads(run(["gh","api",f"repos/{REPO}/releases/tags/{tag}"],True,env))["id"]
-    assets=json.loads(run(["gh","api",f"repos/{REPO}/releases/{release_id}/assets"],True,env))
+    from finish_release import find_draft, finish
+    draft=find_draft(tag,os.environ["GITHUB_SHA"],env)
     expected={p.name:"sha256:"+sha(p) for p in (final,metadata,sha_file)}
-    if {a["name"]:a.get("digest") for a in assets}!=expected:raise ValueError("Uploaded release asset hash mismatch")
-    run(["gh","release","edit",tag,"--repo",REPO,"--draft=false","--latest"],env=env)
-    print(run(["gh","release","view",tag,"--repo",REPO,"--json","tagName,isDraft,url,assets"],True,env))
+    finish(draft,expected,env)
 if __name__=="__main__":main()
