@@ -1,0 +1,98 @@
+name: ARC KO release
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 18 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: arc-ko-release
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.latest.outputs.tag }}
+      needed: ${{ steps.latest.outputs.needed }}
+      previous: ${{ steps.latest.outputs.previous }}
+    steps:
+      - name: Check official stable release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = tngkrwlsmd/arc-custom
+          tag=$(gh api repos/danielealbano/android-remote-control-mcp/releases/latest --jq .tag_name)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # Only an exact, published release counts as finished. A draft is retained for review.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | [.tag_name,.draft] | @tsv')
+          if printf '%s\n' "$releases" | awk -v t="$tag" '$1==t && $2=="false"{found=1} END{exit !found}'; then
+            echo needed=false >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s\n' "$releases" | awk -v t="$tag" '$1==t && $2=="true"{found=1} END{exit !found}'; then
+            echo 'An incomplete draft exists. Review it before retrying.'
+            exit 1
+          fi
+          previous=20012671
+          last=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName // empty')
+          if [[ -n "$last" ]]; then
+            gh release download "$last" --repo "$GITHUB_REPOSITORY" --pattern release.json --dir "$RUNNER_TEMP/arc-previous"
+            previous=$(jq -er '.versionCode | numbers' "$RUNNER_TEMP/arc-previous/release.json")
+          fi
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo needed=true >> "$GITHUB_OUTPUT"
+  build:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile and verify
+        env:
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+          PREVIOUS_CODE: ${{ needs.check.outputs.previous }}
+        run: python3 scripts/build.py "$RELEASE_TAG"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: arc-unsigned
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: arc-unsigned
+          path: out
+      - name: Sign and publish to private Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+          ARC_KEYSTORE_B64: ${{ secrets.ARC_KEYSTORE_B64 }}
+          ARC_KEY_PASS: ${{ secrets.ARC_KEY_PASS }}
+        run: python3 scripts/publish.py

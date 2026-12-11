@@ -1,0 +1,99 @@
+"""Build ARC FOSS from a verified upstream release on a GitHub-hosted Linux runner."""
+import hashlib, json, os, re, shutil, subprocess, sys, urllib.request, zipfile
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+UPSTREAM="danielealbano/android-remote-control-mcp"
+PACKAGE="com.danielealbano.androidremotecontrolmcp.ko"
+def run(args,cwd=None,capture=False):
+    return subprocess.run([str(a) for a in args],cwd=cwd,check=True,text=True,
+                          stdout=subprocess.PIPE if capture else None).stdout
+def digest(p):
+    with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+def download(url,dest,sha=None):
+    if not url.startswith("https://"):raise ValueError("HTTPS required")
+    with urllib.request.urlopen(url,timeout=120) as inp,dest.open("wb") as out:shutil.copyfileobj(inp,out)
+    if sha and digest(dest)!=sha:raise ValueError("Upstream checksum mismatch")
+def main():
+    tag=sys.argv[1]
+    if not re.fullmatch(r"v\d+\.\d+\.\d+",tag):raise ValueError("Invalid stable tag")
+    work=Path(os.environ["RUNNER_TEMP"])/"arc-build"
+    work.mkdir()
+    src=work/"source"
+    with urllib.request.urlopen(f"https://api.github.com/repos/{UPSTREAM}/releases/tags/{tag}",timeout=60) as r:
+        release=json.load(r)
+    if release["tag_name"]!=tag or release["draft"] or release["prerelease"]:raise ValueError("Not a stable upstream release")
+    matches=[a for a in release["assets"] if a["name"]==f"android-remote-control-mcp-{tag}-foss-release.apk"]
+    if len(matches)!=1:raise ValueError("Expected FOSS release missing")
+    asset=matches[0]
+    checksum=asset.get("digest","")
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}",checksum):raise ValueError("Official digest missing")
+    official=work/"official.apk"
+    download(asset["browser_download_url"],official,checksum[7:])
+    run(["git","clone","--depth","1","--branch",tag,f"https://github.com/{UPSTREAM}.git",src])
+    commit=run(["git","rev-parse","HEAD"],src,True).strip()
+    run([sys.executable,ROOT/"patches/apply_patch.py",src])
+    run([sys.executable,ROOT/"patches/update_access.py",src])
+    sdk=Path(os.environ["ANDROID_HOME"])
+    gradle=src/"app/build.gradle.kts"
+    build=gradle.read_text(encoding="utf-8")
+    m=re.search(r"compileSdk\s*=\s*(\d+)",build)
+    if not m:raise ValueError("Unknown Android compileSdk")
+    major=m[1]
+    tools=sdk/"build-tools"/(major+".0.0")
+    run(["sdkmanager",f"platforms;android-{major}.0",f"build-tools;{major}.0.0"])
+    b=run([tools/"aapt2","dump","badging",official],capture=True)
+    identity=re.search(r"package: name='([^']+)' versionCode='(\d+)'",b)
+    if not identity or identity[1]!=PACKAGE.removesuffix(".ko"):raise ValueError("Unexpected upstream package")
+    previous=int(os.environ.get("PREVIOUS_CODE","20012671"))
+    code=max(int(identity[2])+2,previous+1)
+    run(["git","submodule","update","--init","--depth","1","vendor/ngrok-java"],src)
+    vendor=src/"vendor/ngrok-java"
+    slf_ver=re.search(r"<slf4j.version>([\d.]+)</slf4j.version>",(vendor/"pom.xml").read_text())[1]
+    slf=work/f"slf4j-api-{slf_ver}.jar"
+    download(f"https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/{slf_ver}/{slf.name}",slf)
+    api=vendor/"ngrok-java"
+    native=vendor/"ngrok-java-native"
+    api_jar=api/"target/ngrok-java-1.2.0-SNAPSHOT.jar"
+    for project,cp,jar in ((api,None,api_jar),(native,os.pathsep.join(map(str,[api_jar,slf])),native/"target/ngrok-java-native-classes.jar")):
+        classes=project/"target/classes"
+        classes.mkdir(parents=True)
+        sources=sorted(project.glob("src/main/java/**/*.java"))
+        if not sources:raise ValueError("Missing ngrok wrapper sources")
+        args=["javac","--release","11","-encoding","UTF-8","-d",classes]
+        if cp:args+=["-cp",cp]
+        run(args+sources)
+        run(["jar","cf",jar,"-C",classes,"."])
+    with zipfile.ZipFile(official) as z:
+        for abi in ("arm64-v8a","x86_64"):
+            for lib in ("libcloudflared.so","libngrok_java.so"):
+                dst=src/"app/src/main/jniLibs"/abi/lib
+                dst.parent.mkdir(parents=True,exist_ok=True)
+                with z.open(f"lib/{abi}/{lib}") as inp,dst.open("wb") as out:shutil.copyfileobj(inp,out)
+        db=src/"app/src/main/assets/geo/location-db.bin"
+        if db.exists():raise ValueError("Upstream asset layout changed")
+        db.parent.mkdir(parents=True,exist_ok=True)
+        with z.open("assets/geo/location-db.bin") as inp,db.open("wb") as out:shutil.copyfileobj(inp,out)
+    anchor="variant.sources.assets?.addGeneratedSourceDirectory(generateLocationDb, GenerateLocationDbTask::outputDir)"
+    if build.count(anchor)!=1:raise ValueError("Unknown generated asset configuration")
+    gradle.write_text(build.replace(anchor,"// Use the verified official release database."),encoding="utf-8")
+    version=tag[1:]
+    run(["bash","gradlew",":app:assembleFossRelease","--no-daemon","--max-workers=2","--console=plain",
+         "-PVERSION_NAME="+version,"-PVERSION_CODE="+str(code)],src)
+    apk=src/"app/build/outputs/apk/foss/release/app-foss-release-unsigned.apk"
+    out=ROOT/"out"
+    out.mkdir(exist_ok=False)
+    shutil.copyfile(apk,out/"unsigned.apk")
+    b=run([tools/"aapt2","dump","badging",apk],capture=True)
+    if f"name='{PACKAGE}' versionCode='{code}' versionName='{version}'" not in b:raise ValueError("APK identity mismatch")
+    if "application-label-ko:'Android Remote Control MCP (KO)'" not in b:raise ValueError("Korean resources missing")
+    with zipfile.ZipFile(official) as z,zipfile.ZipFile(apk) as a:
+        for p in ["assets/geo/location-db.bin"]+[f"lib/{abi}/{lib}" for abi in ("arm64-v8a","x86_64") for lib in ("libcloudflared.so","libngrok_java.so")]:
+            if hashlib.sha256(z.read(p)).digest()!=hashlib.sha256(a.read(p)).digest():raise ValueError("Official payload mismatch: "+p)
+    # Preserve source provenance without including credentials or build caches.
+    meta={"tag":tag,"sourceCommit":commit,"upstreamSha256":checksum[7:],"versionCode":code,"versionName":version,
+          "package":PACKAGE,"unsignedSha256":digest(out/"unsigned.apk"),"buildTools":major+".0.0",
+          "validation":"source-build, resource/identity/native/asset checks; no MuMu runtime test"}
+    (out/"build.json").write_text(json.dumps(meta,indent=2)+"\n")
+    print("Unsigned APK verified",tag,code)
+if __name__=="__main__":main()

@@ -1,0 +1,56 @@
+"""Verify, sign, and publish one private release. Signing credentials are never printed."""
+import hashlib,json,os,re,shutil,subprocess,tempfile
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+EXPECTED="e503c0e6f78cab80a1e0e88a09cf54c2ff25903a7ebe94070bebc94dd9513b87"
+REPO="tngkrwlsmd/arc-custom"
+def run(args,capture=False,env=None):
+    if env is None:env={k:v for k,v in os.environ.items() if k not in ('ARC_KEYSTORE_B64','ARC_KEY_PASS')}
+    return subprocess.run([str(a) for a in args],check=True,text=True,stdout=subprocess.PIPE if capture else None,env=env).stdout
+def sha(p):
+    with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+def main():
+    import base64
+    data=json.loads((ROOT/"out/build.json").read_text())
+    tag=data["tag"]
+    if not re.fullmatch(r"v\d+\.\d+\.\d+",tag) or tag!=os.environ["RELEASE_TAG"]:raise ValueError("Release tag mismatch")
+    if os.environ["GITHUB_REPOSITORY"]!=REPO:raise ValueError("Unexpected repository")
+    if run(["gh","api",f"repos/{REPO}","--jq",".visibility"],True).strip()!="private":raise ValueError("Repository visibility changed; publication refused")
+    unsigned=ROOT/"out/unsigned.apk"
+    if sha(unsigned)!=data["unsignedSha256"]:raise ValueError("Artifact hash mismatch")
+    bt=data["buildTools"]
+    if not re.fullmatch(r"\d+\.0\.0",bt):raise ValueError("Unexpected SDK tools")
+    run(["sdkmanager",f"build-tools;{bt}"])
+    tools=Path(os.environ["ANDROID_HOME"])/"build-tools"/bt
+    final=ROOT/"out"/f"arc-{tag}-foss-ko-{data['versionCode']}.apk"
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"],prefix="arc-sign-") as d:
+        key=Path(d)/"signing.p12"
+        key.write_bytes(base64.b64decode(os.environ["ARC_KEYSTORE_B64"],validate=True))
+        key.chmod(0o600)
+        aligned=Path(d)/"aligned.apk"
+        env=dict(os.environ)
+        env.pop("ARC_KEYSTORE_B64",None)
+        run([tools/"zipalign","-P","16","-f","4",unsigned,aligned])
+        run([tools/"apksigner","sign","--ks",key,"--ks-key-alias","arc-ko-test","--ks-pass","env:ARC_KEY_PASS","--key-pass","env:ARC_KEY_PASS","--out",final,aligned],env=env)
+    env=dict(os.environ)
+    env.pop("ARC_KEYSTORE_B64",None);env.pop("ARC_KEY_PASS",None)
+    cert=run([tools/"apksigner","verify","--verbose","--print-certs",final],True,env)
+    if EXPECTED not in cert.lower():raise ValueError("Signing certificate mismatch")
+    run([tools/"zipalign","-c","-P","16","4",final],env=env)
+    b=run([tools/"aapt2","dump","badging",final],True,env)
+    if f"name='{data['package']}' versionCode='{data['versionCode']}' versionName='{data['versionName']}'" not in b:raise ValueError("Signed APK identity mismatch")
+    data["sha256"]=sha(final);data["signerSha256"]=EXPECTED
+    metadata=ROOT/"out/release.json"
+    metadata.write_text(json.dumps(data,indent=2)+"\n")
+    sha_file=ROOT/"out/SHA256SUMS.txt"
+    sha_file.write_text(f"{data['sha256']}  {final.name}\n")
+    # Draft first: a failed upload never makes an incomplete release available.
+    notes=f"Upstream {tag} ({data['sourceCommit']}). Korean resources and MuMu display patch. Signed with the existing KO certificate. Static/build checks passed; MuMu and physical-phone runtime tests are not performed by CI. Source and patch scripts: https://github.com/{REPO}/tree/{os.environ['GITHUB_SHA']} ."
+    run(["gh","release","create",tag,"--repo",REPO,"--draft","--target",os.environ["GITHUB_SHA"],"--title",f"ARC KO {tag}","--notes",notes],env=env)
+    run(["gh","release","upload",tag,final,metadata,sha_file,"--repo",REPO],env=env)
+    raw=run(["gh","release","view",tag,"--repo",REPO,"--json","assets,isDraft"],True,env)
+    check=json.loads(raw)
+    if not check["isDraft"] or {a["name"] for a in check["assets"]}!={final.name,metadata.name,sha_file.name}:raise ValueError("Draft assets incomplete")
+    run(["gh","release","edit",tag,"--repo",REPO,"--draft=false","--latest"],env=env)
+    print(run(["gh","release","view",tag,"--repo",REPO,"--json","tagName,isDraft,url,assets"],True,env))
+if __name__=="__main__":main()

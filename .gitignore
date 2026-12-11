@@ -1,0 +1,13 @@
+out/
+patch-check/
+__pycache__/
+*.pyc
+*.apk
+*.idsig
+*.jks
+*.p12
+*.dpapi
+*.keystore
+.env*
+local.properties
+keystore.properties
