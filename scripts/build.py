@@ -1,6 +1,7 @@
 """Build ARC FOSS from a verified upstream release on a GitHub-hosted Linux runner."""
 import hashlib, json, os, re, shutil, subprocess, sys, urllib.request, zipfile
 from pathlib import Path
+from sdk import install
 
 ROOT=Path(__file__).resolve().parents[1]
 UPSTREAM="danielealbano/android-remote-control-mcp"
@@ -41,7 +42,7 @@ def main():
     if not m:raise ValueError("Unknown Android compileSdk")
     major=m[1]
     tools=sdk/"build-tools"/(major+".0.0")
-    run(["sdkmanager",f"platforms;android-{major}.0",f"build-tools;{major}.0.0"])
+    install(f"platforms;android-{major}.0",f"build-tools;{major}.0.0")
     b=run([tools/"aapt2","dump","badging",official],capture=True)
     identity=re.search(r"package: name='([^']+)' versionCode='(\d+)'",b)
     if not identity or identity[1]!=PACKAGE.removesuffix(".ko"):raise ValueError("Unexpected upstream package")

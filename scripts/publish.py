@@ -1,6 +1,7 @@
 """Verify, sign, and publish one private release. Signing credentials are never printed."""
 import hashlib,json,os,re,shutil,subprocess,tempfile
 from pathlib import Path
+from sdk import install
 ROOT=Path(__file__).resolve().parents[1]
 EXPECTED="e503c0e6f78cab80a1e0e88a09cf54c2ff25903a7ebe94070bebc94dd9513b87"
 REPO="tngkrwlsmd/arc-custom"
@@ -20,16 +21,18 @@ def main():
     if sha(unsigned)!=data["unsignedSha256"]:raise ValueError("Artifact hash mismatch")
     bt=data["buildTools"]
     if not re.fullmatch(r"\d+\.0\.0",bt):raise ValueError("Unexpected SDK tools")
-    run(["sdkmanager",f"build-tools;{bt}"])
+    install(f"build-tools;{bt}")
     tools=Path(os.environ["ANDROID_HOME"])/"build-tools"/bt
     final=ROOT/"out"/f"arc-{tag}-foss-ko-{data['versionCode']}.apk"
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"],prefix="arc-sign-") as d:
         key=Path(d)/"signing.p12"
-        key.write_bytes(base64.b64decode(os.environ["ARC_KEYSTORE_B64"],validate=True))
+        key.write_bytes(base64.b64decode(os.environ["ARC_KEYSTORE_B64"].strip(),validate=True))
         key.chmod(0o600)
         aligned=Path(d)/"aligned.apk"
         env=dict(os.environ)
         env.pop("ARC_KEYSTORE_B64",None)
+        env.pop("GH_TOKEN",None)
+        env["ARC_KEY_PASS"]=env["ARC_KEY_PASS"].strip()
         run([tools/"zipalign","-P","16","-f","4",unsigned,aligned])
         run([tools/"apksigner","sign","--ks",key,"--ks-key-alias","arc-ko-test","--ks-pass","env:ARC_KEY_PASS","--key-pass","env:ARC_KEY_PASS","--out",final,aligned],env=env)
     env=dict(os.environ)
@@ -51,6 +54,10 @@ def main():
     raw=run(["gh","release","view",tag,"--repo",REPO,"--json","assets,isDraft"],True,env)
     check=json.loads(raw)
     if not check["isDraft"] or {a["name"] for a in check["assets"]}!={final.name,metadata.name,sha_file.name}:raise ValueError("Draft assets incomplete")
+    release_id=json.loads(run(["gh","api",f"repos/{REPO}/releases/tags/{tag}"],True,env))["id"]
+    assets=json.loads(run(["gh","api",f"repos/{REPO}/releases/{release_id}/assets"],True,env))
+    expected={p.name:"sha256:"+sha(p) for p in (final,metadata,sha_file)}
+    if {a["name"]:a.get("digest") for a in assets}!=expected:raise ValueError("Uploaded release asset hash mismatch")
     run(["gh","release","edit",tag,"--repo",REPO,"--draft=false","--latest"],env=env)
     print(run(["gh","release","view",tag,"--repo",REPO,"--json","tagName,isDraft,url,assets"],True,env))
 if __name__=="__main__":main()
