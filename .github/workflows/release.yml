@@ -17,6 +17,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Draft releases are omitted for read-only tokens. Check only repository/release metadata.
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.latest.outputs.tag }}
       needed: ${{ steps.latest.outputs.needed }}
