@@ -11,9 +11,9 @@ Android Remote Control MCP의 한국어 및 MuMu 호환 수정판입니다. GPLv
 1. GitHub의 **Settings → Developer settings → Personal access tokens → Fine-grained tokens**에서 새 토큰을 만듭니다.
 2. Resource owner는 `tngkrwlsmd`, Repository access는 **Only select repositories → arc-custom**으로 제한합니다.
 3. Repository permissions에서 **Contents: Read-only**만 허용합니다. Metadata 읽기 권한은 기본으로 포함됩니다.
-4. 앱의 정보 화면에서 **업데이트 접근 권한**을 열고 토큰을 저장합니다.
+4. 앱의 정보 화면에서 **업데이트 접근 권한 → 등록**을 열고 토큰을 입력합니다. 실제 릴리스 접근 검증에 성공한 토큰만 저장합니다. 기존 토큰은 재입력할 필요가 없습니다.
 
-토큰은 AndroidKeyStore로 암호화하고 Android 백업 대상에서 제외합니다. APK나 로그, 소스 코드에는 포함하지 않습니다. 토큰을 저장한 뒤에는 앱이 자동으로 새 버전을 확인하고, 앱 안에서 APK를 내려받아 SHA-256·앱 ID·버전 코드·기존 서명 인증서를 검증합니다. 사용자가 릴리스 웹페이지를 열거나 APK를 직접 찾을 필요가 없습니다. 일반 Android 앱에는 무인 설치 권한이 없으므로 마지막 설치 단계에서는 Android 시스템 확인 화면에서 설치를 승인해야 합니다.
+정보 화면에 토큰 등록 여부와 연결 상태가 표시됩니다. **관리**에서 가려진 토큰의 끝 네 자리와 이번 실행의 마지막 연결 확인 시각을 볼 수 있으며, 연결 확인·토큰 변경·제거를 수행할 수 있습니다. 변경 실패 시 기존 토큰을 보존하고, 제거 전에 확인합니다. 토큰은 AndroidKeyStore로 암호화하고 Android 백업 대상에서 제외합니다. APK나 로그, 소스 코드에는 포함하지 않습니다. 토큰을 저장한 뒤에는 앱이 자동으로 새 버전을 확인하고, 앱 안에서 APK를 내려받아 SHA-256·앱 ID·버전 코드·기존 서명 인증서를 검증합니다. 사용자가 릴리스 웹페이지를 열거나 APK를 직접 찾을 필요가 없습니다. 일반 Android 앱에는 무인 설치 권한이 없으므로 마지막 설치 단계에서는 Android 시스템 확인 화면에서 설치를 승인해야 합니다.
 
 ## 빌드 및 배포
 

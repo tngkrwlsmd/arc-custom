@@ -3,19 +3,23 @@ package com.danielealbano.androidremotecontrolmcp.services.update
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import java.io.File
 
-/** A narrowly scoped, user-entered token, kept outside Android backups and encrypted by AndroidKeyStore. */
+/** Same encrypted storage and key alias as previous ARC releases. */
 internal object PrivateUpdateAccess {
     private const val ALIAS = "arc_private_update_access_v1"
     private const val TRANSFORM = "AES/GCM/NoPadding"
 
     private fun file(context: Context) = File(context.noBackupFilesDir, "arc-update-token.enc")
+
+    @Synchronized
+    fun exists(context: Context): Boolean = AtomicFile(file(context)).exists()
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -32,22 +36,22 @@ internal object PrivateUpdateAccess {
 
     @Synchronized
     fun read(context: Context): String? = runCatching {
-        val bytes = android.util.AtomicFile(file(context)).readFully()
+        val bytes = AtomicFile(file(context)).readFully()
         require(bytes.size in 29..1024)
         val cipher = Cipher.getInstance(TRANSFORM)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
         cipher.doFinal(bytes.copyOfRange(12, bytes.size)).toString(Charsets.UTF_8)
-            .takeIf { it.startsWith("github_pat_") }
+            .takeIf(::validReleaseToken)
     }.getOrNull()
 
     @Synchronized
     fun save(context: Context, value: String): Boolean = runCatching {
         val token = value.trim()
-        require(token.startsWith("github_pat_") && token.length in 20..512 && token.all { it.isLetterOrDigit() || it == '_' })
+        require(validReleaseToken(token))
         val cipher = Cipher.getInstance(TRANSFORM)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         require(cipher.iv.size == 12)
-        val dest = android.util.AtomicFile(file(context))
+        val dest = AtomicFile(file(context))
         val out = dest.startWrite()
         try {
             out.write(cipher.iv + cipher.doFinal(token.toByteArray(Charsets.UTF_8)))
@@ -60,8 +64,11 @@ internal object PrivateUpdateAccess {
     }.getOrDefault(false)
 
     @Synchronized
-    fun remove(context: Context) {
-        runCatching { android.util.AtomicFile(file(context)).delete() }
+    fun remove(context: Context): Boolean = runCatching {
+        val target = AtomicFile(file(context))
+        target.delete()
+        check(!target.exists())
         runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) }
-    }
+        true
+    }.getOrDefault(false)
 }

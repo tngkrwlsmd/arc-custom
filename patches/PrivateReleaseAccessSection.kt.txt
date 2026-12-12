@@ -1,75 +1,303 @@
 
 
 @Composable
-private fun PrivateReleaseAccessSection() {
-    val context = LocalContext.current
-    var open by remember { mutableStateOf(false) }
+private fun PrivateReleaseAccessSection(
+    manager: ReleaseAccessManager,
+    state: ReleaseAccessState,
+    onCheck: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf<String?>(null) }
     var token by remember { mutableStateOf("") }
-    var failed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var candidateError by remember { mutableStateOf<ReleaseAccessStatus?>(null) }
+    var notice by remember { mutableStateOf<Int?>(null) }
 
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.arc_update_access)) },
-        supportingContent = { Text(stringResource(R.string.arc_update_access_summary)) },
-        trailingContent = {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-        },
-        modifier = Modifier.clickable(onClickLabel = stringResource(R.string.a11y_action_open)) {
-            token = ""
-            failed = false
-            open = true
-        },
-    )
+    fun close() {
+        token = ""
+        candidateError = null
+        notice = null
+        mode = null
+    }
 
-    if (open) {
+    fun editToken() {
+        token = ""
+        candidateError = null
+        notice = null
+        mode = "edit"
+    }
+
+    val checking = state.status == ReleaseAccessStatus.Checking || state.status == ReleaseAccessStatus.Loading
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ReleaseAccessIndicator(state.status)
+        Spacer(Modifier.size(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.arc_update_access), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(releaseAccessLabel(state.status)),
+                style = MaterialTheme.typography.bodySmall,
+                color = releaseAccessColor(state.status),
+            )
+            state.checkedAt?.let { checked ->
+                Text(
+                    stringResource(R.string.arc_access_last_checked, formatReleaseAccessTime(checked)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+        OutlinedButton(
+            onClick = {
+                notice = null
+                candidateError = null
+                if (state.registered) mode = "manage" else editToken()
+            },
+            enabled = !busy && !checking,
+        ) {
+            Text(stringResource(if (state.registered) R.string.arc_access_manage else R.string.arc_access_register))
+        }
+    }
+
+    if (mode != null) {
+        val locked = busy || checking
         AlertDialog(
             properties = androidx.compose.ui.window.DialogProperties(
                 securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn,
+                dismissOnBackPress = !busy,
+                dismissOnClickOutside = !busy,
             ),
-            onDismissRequest = { token = ""; open = false },
-            title = { Text(stringResource(R.string.arc_update_access)) },
+            onDismissRequest = { if (!busy) close() },
+            title = {
+                Text(stringResource(when (mode) {
+                    "edit" -> if (state.registered) R.string.arc_access_change else R.string.arc_access_register_title
+                    "remove" -> R.string.arc_access_remove_confirm
+                    else -> R.string.arc_update_access
+                }))
+            },
             text = {
-                Column {
-                    Text(stringResource(R.string.arc_update_access_help))
-                    OutlinedTextField(
-                        value = token,
-                        onValueChange = { token = it; failed = false },
-                        label = { Text(stringResource(R.string.arc_update_access_label)) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        singleLine = true,
-                        isError = failed,
-                    )
-                    if (failed) Text(stringResource(R.string.arc_update_access_error))
-                    TextButton(
-                        onClick = {
-                            PrivateUpdateAccess.remove(context)
-                            token = ""
-                            open = false
-                        },
-                    ) {
-                        Text(stringResource(R.string.arc_update_access_remove))
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when (mode) {
+                        "edit" -> {
+                            Text(stringResource(R.string.arc_update_access_help))
+                            if (state.registered) {
+                                Text(stringResource(R.string.arc_access_preserve), style = MaterialTheme.typography.bodySmall)
+                            }
+                            OutlinedTextField(
+                                value = token,
+                                onValueChange = { token = it; candidateError = null },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text(stringResource(R.string.arc_update_access_label)) },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                singleLine = true,
+                                enabled = !busy,
+                                isError = candidateError != null,
+                            )
+                            if (busy) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(stringResource(R.string.arc_access_checking_candidate))
+                                }
+                            }
+                            candidateError?.let {
+                                Text(
+                                    stringResource(releaseAccessError(it)),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                        "remove" -> {
+                            Text(stringResource(R.string.arc_access_remove_description))
+                            candidateError?.let {
+                                Text(stringResource(R.string.arc_access_remove_failed), color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        else -> {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ReleaseAccessIndicator(state.status)
+                                Spacer(Modifier.size(8.dp))
+                                Text(stringResource(releaseAccessLabel(state.status)), color = releaseAccessColor(state.status))
+                            }
+                            if (state.registered) {
+                                Text(stringResource(R.string.arc_access_saved_token, state.masked ?: "••••••••"))
+                            }
+                            Text(
+                                state.checkedAt?.let {
+                                    stringResource(R.string.arc_access_last_checked, formatReleaseAccessTime(it))
+                                } ?: stringResource(R.string.arc_access_not_checked),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (state.status == ReleaseAccessStatus.Connected) {
+                                Text(stringResource(R.string.arc_access_repo_verified))
+                            } else if (state.status != ReleaseAccessStatus.Unchecked &&
+                                state.status != ReleaseAccessStatus.Loading &&
+                                state.status != ReleaseAccessStatus.Checking &&
+                                state.status != ReleaseAccessStatus.Missing
+                            ) {
+                                Text(stringResource(releaseAccessError(state.status)), style = MaterialTheme.typography.bodySmall)
+                            }
+                            notice?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.primary) }
+                            if (state.registered) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            notice = null
+                                            onCheck()
+                                        },
+                                        enabled = !locked,
+                                    ) { Text(stringResource(R.string.arc_access_verify)) }
+                                    OutlinedButton(
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { editToken() },
+                                        enabled = !locked,
+                                    ) { Text(stringResource(R.string.arc_access_change)) }
+                                }
+                                TextButton(
+                                    onClick = { candidateError = null; mode = "remove" },
+                                    enabled = !locked,
+                                ) {
+                                    Text(stringResource(R.string.arc_update_access_remove), color = MaterialTheme.colorScheme.error)
+                                }
+                            } else {
+                                OutlinedButton(onClick = { editToken() }, enabled = !locked) {
+                                    Text(stringResource(R.string.arc_access_register))
+                                }
+                            }
+                        }
                     }
                 }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (PrivateUpdateAccess.save(context, token)) {
-                            token = ""
-                            open = false
-                        } else {
-                            failed = true
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.arc_update_access_save))
+                when (mode) {
+                    "edit" -> TextButton(
+                        enabled = !locked && token.isNotBlank(),
+                        onClick = {
+                            val replacing = state.registered
+                            busy = true
+                            candidateError = null
+                            scope.launch {
+                                try {
+                                    val result = manager.replace(token)
+                                    if (result == ReleaseAccessStatus.Connected) {
+                                        token = ""
+                                        notice = if (replacing) R.string.arc_access_changed else R.string.arc_access_registered
+                                        mode = "manage"
+                                        onCheck()
+                                    } else {
+                                        candidateError = result
+                                    }
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    ) { Text(stringResource(R.string.arc_update_access_save)) }
+                    "remove" -> TextButton(
+                        enabled = !locked,
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    if (manager.remove()) {
+                                        token = ""
+                                        notice = R.string.arc_access_removed
+                                        mode = "manage"
+                                    } else {
+                                        candidateError = ReleaseAccessStatus.StorageError
+                                    }
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    ) { Text(stringResource(R.string.arc_access_remove_action), color = MaterialTheme.colorScheme.error) }
+                    else -> TextButton(onClick = { close() }, enabled = !busy) { Text(stringResource(R.string.arc_access_close)) }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { token = ""; open = false }) {
-                    Text(stringResource(R.string.arc_update_access_cancel))
+                if (mode != "manage") {
+                    TextButton(
+                        onClick = {
+                            token = ""
+                            candidateError = null
+                            if (state.registered) mode = "manage" else close()
+                        },
+                        enabled = !busy,
+                    ) { Text(stringResource(R.string.arc_update_access_cancel)) }
                 }
             },
         )
     }
 }
+
+private fun formatReleaseAccessTime(time: Long): String =
+    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+        .format(java.util.Date(time))
+
+@Composable
+private fun releaseAccessColor(status: ReleaseAccessStatus): androidx.compose.ui.graphics.Color =
+    when (status) {
+        ReleaseAccessStatus.Connected -> if (isSystemInDarkTheme()) androidx.compose.ui.graphics.Color(0xFF81C784) else androidx.compose.ui.graphics.Color(0xFF2E7D32)
+        ReleaseAccessStatus.InvalidToken, ReleaseAccessStatus.NoAccess, ReleaseAccessStatus.StorageError -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+@Composable
+private fun ReleaseAccessIndicator(status: ReleaseAccessStatus) {
+    if (status == ReleaseAccessStatus.Loading || status == ReleaseAccessStatus.Checking) {
+        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+    } else {
+        Icon(
+            imageVector = when (status) {
+                ReleaseAccessStatus.Connected -> Icons.Default.CheckCircle
+                ReleaseAccessStatus.InvalidToken, ReleaseAccessStatus.NoAccess, ReleaseAccessStatus.StorageError -> Icons.Default.Error
+                else -> Icons.Default.Info
+            },
+            contentDescription = null,
+            tint = releaseAccessColor(status),
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
+@StringRes
+private fun releaseAccessLabel(status: ReleaseAccessStatus): Int =
+    when (status) {
+        ReleaseAccessStatus.Loading, ReleaseAccessStatus.Checking -> R.string.arc_access_checking
+        ReleaseAccessStatus.Missing -> R.string.arc_access_missing
+        ReleaseAccessStatus.Unchecked -> R.string.arc_access_unchecked
+        ReleaseAccessStatus.Connected -> R.string.arc_access_connected
+        ReleaseAccessStatus.InvalidToken -> R.string.arc_access_invalid
+        ReleaseAccessStatus.NoAccess -> R.string.arc_access_no_access
+        ReleaseAccessStatus.RateLimited -> R.string.arc_access_rate_limited
+        ReleaseAccessStatus.NetworkError -> R.string.arc_access_network
+        ReleaseAccessStatus.ServerError -> R.string.arc_access_server
+        ReleaseAccessStatus.StorageError -> R.string.arc_access_storage
+        ReleaseAccessStatus.InvalidFormat -> R.string.arc_access_invalid_format
+    }
+
+@StringRes
+private fun releaseAccessError(status: ReleaseAccessStatus): Int =
+    when (status) {
+        ReleaseAccessStatus.InvalidToken -> R.string.arc_access_invalid_detail
+        ReleaseAccessStatus.NoAccess -> R.string.arc_access_no_access_detail
+        ReleaseAccessStatus.RateLimited -> R.string.arc_access_rate_limited
+        ReleaseAccessStatus.NetworkError -> R.string.arc_access_network
+        ReleaseAccessStatus.StorageError -> R.string.arc_access_storage
+        ReleaseAccessStatus.InvalidFormat -> R.string.arc_access_invalid_format
+        else -> R.string.arc_access_server
+    }
