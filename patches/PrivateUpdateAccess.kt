@@ -19,7 +19,10 @@ internal object PrivateUpdateAccess {
     private fun file(context: Context) = File(context.noBackupFilesDir, "arc-update-token.enc")
 
     @Synchronized
-    fun exists(context: Context): Boolean = AtomicFile(file(context)).exists()
+    fun exists(context: Context): Boolean {
+        val base = file(context)
+        return base.exists() || File(base.path + ".bak").exists() || File(base.path + ".new").exists()
+    }
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -67,7 +70,7 @@ internal object PrivateUpdateAccess {
     fun remove(context: Context): Boolean = runCatching {
         val target = AtomicFile(file(context))
         target.delete()
-        check(!target.exists())
+        check(!exists(context))
         runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) }
         true
     }.getOrDefault(false)
