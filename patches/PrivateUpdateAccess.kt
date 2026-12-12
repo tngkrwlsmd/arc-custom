@@ -61,7 +61,7 @@ internal object PrivateUpdateAccess {
 
     @Synchronized
     fun remove(context: Context) {
-        android.util.AtomicFile(file(context)).delete()
+        runCatching { android.util.AtomicFile(file(context)).delete() }
         runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) }
     }
 }

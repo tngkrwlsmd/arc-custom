@@ -1,19 +1,30 @@
 
+
 @Composable
-private fun PrivateReleaseAccessSection(onOpenUrl: (String) -> Unit) {
+private fun PrivateReleaseAccessSection() {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     var token by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf(false) }
-    OutlinedButton(onClick = { onOpenUrl("https://github.com/tngkrwlsmd/arc-custom/releases/latest") }) {
-        Text(stringResource(R.string.arc_private_release_open))
-    }
-    OutlinedButton(onClick = { token = ""; failed = false; open = true }) {
-        Text(stringResource(R.string.arc_update_access))
-    }
+
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.arc_update_access)) },
+        supportingContent = { Text(stringResource(R.string.arc_update_access_summary)) },
+        trailingContent = {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+        },
+        modifier = Modifier.clickable(onClickLabel = stringResource(R.string.a11y_action_open)) {
+            token = ""
+            failed = false
+            open = true
+        },
+    )
+
     if (open) {
         AlertDialog(
-            properties = androidx.compose.ui.window.DialogProperties(securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn),
+            properties = androidx.compose.ui.window.DialogProperties(
+                securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn,
+            ),
             onDismissRequest = { token = ""; open = false },
             title = { Text(stringResource(R.string.arc_update_access)) },
             text = {
@@ -29,22 +40,30 @@ private fun PrivateReleaseAccessSection(onOpenUrl: (String) -> Unit) {
                         isError = failed,
                     )
                     if (failed) Text(stringResource(R.string.arc_update_access_error))
-                    TextButton(onClick = {
-                        PrivateUpdateAccess.remove(context)
-                        token = ""
-                        open = false
-                    }) { Text(stringResource(R.string.arc_update_access_remove)) }
+                    TextButton(
+                        onClick = {
+                            PrivateUpdateAccess.remove(context)
+                            token = ""
+                            open = false
+                        },
+                    ) {
+                        Text(stringResource(R.string.arc_update_access_remove))
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (PrivateUpdateAccess.save(context, token)) {
-                        token = ""
-                        open = false
-                    } else {
-                        failed = true
-                    }
-                }) { Text(stringResource(R.string.arc_update_access_save)) }
+                TextButton(
+                    onClick = {
+                        if (PrivateUpdateAccess.save(context, token)) {
+                            token = ""
+                            open = false
+                        } else {
+                            failed = true
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.arc_update_access_save))
+                }
             },
             dismissButton = {
                 TextButton(onClick = { token = ""; open = false }) {

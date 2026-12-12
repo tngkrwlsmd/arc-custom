@@ -12,7 +12,7 @@ def sha(p):
 def main():
     env={k:v for k,v in os.environ.items() if k not in ("ARC_KEYSTORE_B64","ARC_KEY_PASS")}
     tag=env["RELEASE_TAG"]
-    if env["GITHUB_REPOSITORY"]!=REPO or not re.fullmatch(r"v\d+\.\d+\.\d+",tag):raise ValueError("Unexpected recovery target")
+    if env["GITHUB_REPOSITORY"]!=REPO or not re.fullmatch(r"v\d+\.\d+\.\d+(?:\.\d+)?",tag):raise ValueError("Unexpected recovery target")
     rid=int(env["DRAFT_ID"])
     draft=api(f"repos/{REPO}/releases/{rid}",env)
     if draft["tag_name"]!=tag or not draft["draft"] or draft["prerelease"]:raise ValueError("Draft identity mismatch")
@@ -26,7 +26,7 @@ def main():
         assets=api(f"repos/{REPO}/releases/{rid}/assets",env)
         names={a["name"] for a in assets}
         if len(assets)!=3 or not {"release.json","SHA256SUMS.txt"}.issubset(names):raise ValueError("Draft incomplete")
-        apk_names=[n for n in names if re.fullmatch(r"arc-v\d+\.\d+\.\d+-foss-ko-\d+\.apk",n)]
+        apk_names=[n for n in names if re.fullmatch(r"arc-v\d+\.\d+\.\d+(?:\.\d+)?-foss-ko-\d+\.apk",n)]
         if len(apk_names)!=1:raise ValueError("Unexpected APK name")
         for a in assets:
             if a["name"] not in ("release.json","SHA256SUMS.txt",apk_names[0]) or a["state"]!="uploaded":raise ValueError("Unexpected asset")

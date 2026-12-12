@@ -16,22 +16,24 @@ def download(url,dest,sha=None):
     with urllib.request.urlopen(url,timeout=120) as inp,dest.open("wb") as out:shutil.copyfileobj(inp,out)
     if sha and digest(dest)!=sha:raise ValueError("Upstream checksum mismatch")
 def main():
-    tag=sys.argv[1]
-    if not re.fullmatch(r"v\d+\.\d+\.\d+",tag):raise ValueError("Invalid stable tag")
+    release_tag=sys.argv[1]
+    source_tag=os.environ.get("UPSTREAM_TAG",release_tag)
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:\.\d+)?",release_tag):raise ValueError("Invalid app release tag")
+    if not re.fullmatch(r"v\d+\.\d+\.\d+",source_tag):raise ValueError("Invalid upstream stable tag")
     work=Path(os.environ["RUNNER_TEMP"])/"arc-build"
     work.mkdir()
     src=work/"source"
-    with urllib.request.urlopen(f"https://api.github.com/repos/{UPSTREAM}/releases/tags/{tag}",timeout=60) as r:
+    with urllib.request.urlopen(f"https://api.github.com/repos/{UPSTREAM}/releases/tags/{source_tag}",timeout=60) as r:
         release=json.load(r)
-    if release["tag_name"]!=tag or release["draft"] or release["prerelease"]:raise ValueError("Not a stable upstream release")
-    matches=[a for a in release["assets"] if a["name"]==f"android-remote-control-mcp-{tag}-foss-release.apk"]
+    if release["tag_name"]!=source_tag or release["draft"] or release["prerelease"]:raise ValueError("Not a stable upstream release")
+    matches=[a for a in release["assets"] if a["name"]==f"android-remote-control-mcp-{source_tag}-foss-release.apk"]
     if len(matches)!=1:raise ValueError("Expected FOSS release missing")
     asset=matches[0]
     checksum=asset.get("digest","")
     if not re.fullmatch(r"sha256:[a-f0-9]{64}",checksum):raise ValueError("Official digest missing")
     official=work/"official.apk"
     download(asset["browser_download_url"],official,checksum[7:])
-    run(["git","clone","--depth","1","--branch",tag,f"https://github.com/{UPSTREAM}.git",src])
+    run(["git","clone","--depth","1","--branch",source_tag,f"https://github.com/{UPSTREAM}.git",src])
     commit=run(["git","rev-parse","HEAD"],src,True).strip()
     run([sys.executable,ROOT/"patches/apply_patch.py",src])
     run([sys.executable,ROOT/"patches/update_access.py",src])
@@ -78,8 +80,8 @@ def main():
     anchor="variant.sources.assets?.addGeneratedSourceDirectory(generateLocationDb, GenerateLocationDbTask::outputDir)"
     if build.count(anchor)!=1:raise ValueError("Unknown generated asset configuration")
     gradle.write_text(build.replace(anchor,"// Use the verified official release database."),encoding="utf-8")
-    version=tag[1:]
-    run(["bash","gradlew",":app:assembleFossRelease","--no-daemon","--max-workers=2","--console=plain",
+    version=release_tag[1:]
+    run(["bash","gradlew",":app:testFossDebugUnitTest",":app:assembleFossRelease","--no-daemon","--max-workers=1","--console=plain","-Pkotlin.incremental=false",
          "-PVERSION_NAME="+version,"-PVERSION_CODE="+str(code)],src)
     apk=src/"app/build/outputs/apk/foss/release/app-foss-release-unsigned.apk"
     out=ROOT/"out"
@@ -92,9 +94,9 @@ def main():
         for p in ["assets/geo/location-db.bin"]+[f"lib/{abi}/{lib}" for abi in ("arm64-v8a","x86_64") for lib in ("libcloudflared.so","libngrok_java.so")]:
             if hashlib.sha256(z.read(p)).digest()!=hashlib.sha256(a.read(p)).digest():raise ValueError("Official payload mismatch: "+p)
     # Preserve source provenance without including credentials or build caches.
-    meta={"tag":tag,"sourceCommit":commit,"upstreamSha256":checksum[7:],"versionCode":code,"versionName":version,
+    meta={"tag":release_tag,"upstreamTag":source_tag,"sourceCommit":commit,"upstreamSha256":checksum[7:],"versionCode":code,"versionName":version,
           "package":PACKAGE,"unsignedSha256":digest(out/"unsigned.apk"),"buildTools":major+".0.0",
-          "validation":"source-build, resource/identity/native/asset checks; no MuMu runtime test"}
+          "validation":"source-build, unit tests, resource/identity/native/asset checks; no native-host or MuMu runtime test"}
     (out/"build.json").write_text(json.dumps(meta,indent=2)+"\n")
-    print("Unsigned APK verified",tag,code)
+    print("Unsigned APK verified",release_tag,"from upstream",source_tag,code)
 if __name__=="__main__":main()

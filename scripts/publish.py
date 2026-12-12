@@ -14,7 +14,7 @@ def main():
     import base64
     data=json.loads((ROOT/"out/build.json").read_text())
     tag=data["tag"]
-    if not re.fullmatch(r"v\d+\.\d+\.\d+",tag) or tag!=os.environ["RELEASE_TAG"]:raise ValueError("Release tag mismatch")
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:\.\d+)?",tag) or tag!=os.environ["RELEASE_TAG"]:raise ValueError("Release tag mismatch")
     if os.environ["GITHUB_REPOSITORY"]!=REPO:raise ValueError("Unexpected repository")
     if run(["gh","api",f"repos/{REPO}","--jq",".visibility"],True).strip()!="private":raise ValueError("Repository visibility changed; publication refused")
     unsigned=ROOT/"out/unsigned.apk"
@@ -48,7 +48,7 @@ def main():
     sha_file=ROOT/"out/SHA256SUMS.txt"
     sha_file.write_text(f"{data['sha256']}  {final.name}\n")
     # Draft first: a failed upload never makes an incomplete release available.
-    notes=f"Upstream {tag} ({data['sourceCommit']}). Korean resources and MuMu display patch. Signed with the existing KO certificate. Static/build checks passed; MuMu and physical-phone runtime tests are not performed by CI. Source and patch scripts: https://github.com/{REPO}/tree/{os.environ['GITHUB_SHA']} ."
+    notes=f"Upstream {data.get('upstreamTag',tag)} ({data['sourceCommit']}). Korean resources and MuMu display patch. Signed with the existing KO certificate. Static/build checks passed; MuMu and physical-phone runtime tests are not performed by CI. Source and patch scripts: https://github.com/{REPO}/tree/{os.environ['GITHUB_SHA']} ."
     run(["gh","release","create",tag,"--repo",REPO,"--draft","--target",os.environ["GITHUB_SHA"],"--title",f"ARC KO {tag}","--notes",notes],env=env)
     run(["gh","release","upload",tag,final,metadata,sha_file,"--repo",REPO],env=env)
     raw=run(["gh","release","view",tag,"--repo",REPO,"--json","assets,isDraft"],True,env)

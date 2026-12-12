@@ -2,6 +2,18 @@ name: ARC KO release
 on:
   workflow_dispatch:
     inputs:
+      patch_release:
+        description: Build an app-only patch release from an existing official version
+        type: boolean
+        default: false
+      release_tag:
+        description: Four-part app version tag, for example v1.13.0.1
+        type: string
+        required: false
+      upstream_tag:
+        description: Existing official stable source tag, for example v1.13.0
+        type: string
+        required: false
       recover_draft:
         description: Verify and publish an existing complete signed draft without rebuilding
         type: boolean
@@ -22,6 +34,7 @@ jobs:
       contents: write
     outputs:
       tag: ${{ steps.latest.outputs.tag }}
+      source_tag: ${{ steps.latest.outputs.source_tag }}
       needed: ${{ steps.latest.outputs.needed }}
       previous: ${{ steps.latest.outputs.previous }}
       draft_id: ${{ steps.latest.outputs.draft_id }}
@@ -31,15 +44,47 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RECOVER_DRAFT: ${{ inputs.recover_draft }}
+          PATCH_RELEASE: ${{ inputs.patch_release }}
+          CUSTOM_RELEASE_TAG: ${{ inputs.release_tag }}
+          CUSTOM_UPSTREAM_TAG: ${{ inputs.upstream_tag }}
         shell: bash
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = tngkrwlsmd/arc-custom
-          tag=$(gh api repos/danielealbano/android-remote-control-mcp/releases/latest --jq .tag_name)
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$PATCH_RELEASE" == true ]]; then
+            tag="$CUSTOM_RELEASE_TAG"
+            source_tag="$CUSTOM_UPSTREAM_TAG"
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ "$source_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ "$tag" == "$source_tag".* ]]
+            [[ "$source_tag" == "$(gh api repos/danielealbano/android-remote-control-mcp/releases/latest --jq .tag_name)" ]]
+            upstream=$(gh api "repos/danielealbano/android-remote-control-mcp/releases/tags/$source_tag")
+            [[ "$(jq -r .tag_name <<<"$upstream")" == "$source_tag" && "$(jq -r .draft <<<"$upstream")" == false && "$(jq -r .prerelease <<<"$upstream")" == false ]]
+          else
+            tag=$(gh api repos/danielealbano/android-remote-control-mcp/releases/latest --jq .tag_name)
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            source_tag="$tag"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "source_tag=$source_tag" >> "$GITHUB_OUTPUT"
           # Only an exact, published release counts as finished. A draft is retained for review.
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | [.tag_name,.draft,.id] | @tsv')
+          if [[ "$PATCH_RELEASE" == true && "$RECOVER_DRAFT" != true ]]; then
+            if printf '%s\n' "$releases" | awk -v t="$tag" '$1==t{found=1} END{exit !found}'; then
+              echo "App release tag already exists: $tag"
+              exit 1
+            fi
+            previous=20012671
+            last=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName // empty')
+            if [[ -n "$last" ]]; then
+              [[ "$tag" != "$last" && "$(printf '%s\n' "$last" "$tag" | sort -V | tail -1)" == "$tag" ]]
+              gh release download "$last" --repo "$GITHUB_REPOSITORY" --pattern release.json --dir "$RUNNER_TEMP/arc-previous"
+              previous=$(jq -er '.versionCode | numbers' "$RUNNER_TEMP/arc-previous/release.json")
+            fi
+            echo "previous=$previous" >> "$GITHUB_OUTPUT"
+            echo needed=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$RECOVER_DRAFT" == true ]]; then
             draft_id=$(printf '%s\n' "$releases" | awk -v t="$tag" '$1==t && $2=="true"{print $3}')
             [[ "$draft_id" =~ ^[0-9]+$ ]] || { echo 'No unique matching draft to recover'; exit 1; }
@@ -80,6 +125,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
           PREVIOUS_CODE: ${{ needs.check.outputs.previous }}
+          UPSTREAM_TAG: ${{ needs.check.outputs.source_tag }}
         run: python3 scripts/build.py "$RELEASE_TAG"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
