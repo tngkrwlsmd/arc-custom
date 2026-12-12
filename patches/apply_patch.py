@@ -184,7 +184,68 @@ def apply_display(root):
        ("    val orientation: String,\n","    val orientation: String,\n    val displayId: Int = 0,\n    val displayGeneration: Long = 0L,\n","screen identity",1)])
     edit(root,NS/"services/accessibility/ActionExecutorImpl.kt",[
        ("                    .Builder()\n                    .addStroke(","                    .Builder()\n                    .setDisplayId(service.getSelectedDisplayId())\n                    .addStroke(","gesture builder",2),
-       ("val builder = GestureDescription.Builder()","val builder = GestureDescription.Builder().setDisplayId(service.getSelectedDisplayId())","custom gestures",1)])
+       ("""            val builder = GestureDescription.Builder()
+
+            for ((pathIndex, points) in paths.withIndex()) {
+                if (points.size < 2) {
+                    return Result.failure(
+                        IllegalArgumentException(
+                            "Path $pathIndex must have at least 2 points, has ${points.size}",
+                        ),
+                    )
+                }
+
+                for (point in points) {
+                    validateCoordinates(point.x, point.y)?.let { return it }
+                }
+""","""            // Validate every path before accessing the Android gesture builder or display.
+            for ((pathIndex, points) in paths.withIndex()) {
+                if (points.size < 2) {
+                    return Result.failure(
+                        IllegalArgumentException(
+                            "Path $pathIndex must have at least 2 points, has ${points.size}",
+                        ),
+                    )
+                }
+            }
+            for (points in paths) {
+                for (point in points) {
+                    validateCoordinates(point.x, point.y)?.let { return it }
+                }
+            }
+
+            val builder = GestureDescription.Builder().setDisplayId(service.getSelectedDisplayId())
+            for (points in paths) {
+""","custom gestures validate before constructing",1)])
+    edit(root,Path("app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/ActionExecutorImplTest.kt"),[
+       ("""                val result = executor.customGesture(singlePointPath)
+
+                // Assert
+                assertTrue(result.isFailure)
+                assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+            }
+""","""                val result = executor.customGesture(singlePointPath)
+
+                // Assert
+                assertTrue(result.isFailure)
+                assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+                verify(exactly = 0) { mockService.getSelectedDisplayId() }
+            }
+
+        @Test
+        fun customGestureRejectsShortLaterPathBeforeResolvingDisplay() =
+            runTest {
+                setServiceInstance(mockService)
+                val paths = listOf(
+                    listOf(GesturePoint(100f, 100f, 0L), GesturePoint(200f, 200f, 100L)),
+                    listOf(GesturePoint(100f, 100f, 0L)),
+                )
+                val result = executor.customGesture(paths)
+                assertTrue(result.isFailure)
+                assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+                verify(exactly = 0) { mockService.getSelectedDisplayId() }
+            }
+""","custom gesture regression checks",1)])
     edit(root,NS/"services/apps/AppManagerImpl.kt",[
        ("import android.util.Log","import android.util.Log\nimport com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService","app target import",1),
        ("                context.startActivity(intent)\n","                context.startActivity(intent)\n                McpAccessibilityService.instance?.selectTargetPackage(packageId)\n","launch target",1)])

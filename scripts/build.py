@@ -80,6 +80,8 @@ def main():
     anchor="variant.sources.assets?.addGeneratedSourceDirectory(generateLocationDb, GenerateLocationDbTask::outputDir)"
     if build.count(anchor)!=1:raise ValueError("Unknown generated asset configuration")
     gradle.write_text(build.replace(anchor,"// Use the verified official release database."),encoding="utf-8")
+    if not shutil.which("cloudflared"):raise RuntimeError("Host cloudflared required for integration tests")
+    run(["cloudflared","--version"])
     version=release_tag[1:]
     run(["bash","gradlew",":app:testFossDebugUnitTest",":app:assembleFossRelease","--no-daemon","--max-workers=1","--console=plain","-Pkotlin.incremental=false",
          "-PVERSION_NAME="+version,"-PVERSION_CODE="+str(code)],src)
@@ -96,7 +98,7 @@ def main():
     # Preserve source provenance without including credentials or build caches.
     meta={"tag":release_tag,"upstreamTag":source_tag,"sourceCommit":commit,"upstreamSha256":checksum[7:],"versionCode":code,"versionName":version,
           "package":PACKAGE,"unsignedSha256":digest(out/"unsigned.apk"),"buildTools":major+".0.0",
-          "validation":"source-build, unit tests, resource/identity/native/asset checks; no native-host or MuMu runtime test"}
+          "validation":"source-build, JVM unit tests including live Cloudflare host integration, resource/identity/native/asset checks; no MuMu runtime test; ngrok live test requires its own credentials"}
     (out/"build.json").write_text(json.dumps(meta,indent=2)+"\n")
     print("Unsigned APK verified",release_tag,"from upstream",source_tag,code)
 if __name__=="__main__":main()

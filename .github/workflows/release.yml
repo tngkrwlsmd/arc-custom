@@ -121,6 +121,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Install verified host cloudflared for integration tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/arc-test-bin"
+          curl --fail --location --retry 3 --silent --show-error https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64 -o "$RUNNER_TEMP/arc-test-bin/cloudflared"
+          printf '%s  %s\n' '55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef' "$RUNNER_TEMP/arc-test-bin/cloudflared" | sha256sum --check
+          chmod 755 "$RUNNER_TEMP/arc-test-bin/cloudflared"
+          "$RUNNER_TEMP/arc-test-bin/cloudflared" --version
+          echo "$RUNNER_TEMP/arc-test-bin" >> "$GITHUB_PATH"
       - name: Compile and verify
         env:
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
