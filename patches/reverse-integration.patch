@@ -1,0 +1,2311 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index fdd4c71..15c99df 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -72,6 +72,12 @@
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
++            <intent-filter>
++                <action android:name="android.intent.action.VIEW" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <category android:name="android.intent.category.BROWSABLE" />
++                <data android:scheme="com.danielealbano.androidremotecontrolmcp.ko" android:host="account" android:path="/return" />
++            </intent-filter>
+         </activity>
+ 
+         <!-- Share Target (receives content shared INTO the app via the Android share sheet) -->
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/BuiltinPermissions.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/BuiltinPermissions.kt
+index 0bbd808..fde44bd 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/BuiltinPermissions.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/BuiltinPermissions.kt
+@@ -2,9 +2,10 @@ package com.danielealbano.androidremotecontrolmcp.data.model
+ 
+ /**
+  * Permission overrides for a built-in storage location.
+- * Persisted in DataStore as JSON. Missing entries default to read-only.
++ * Persisted in DataStore as JSON. Missing entries deny all file operations.
+  */
+ data class BuiltinPermissions(
+     val allowWrite: Boolean = false,
+     val allowDelete: Boolean = false,
++    val allowRead: Boolean = false,
+ )
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/StorageLocation.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/StorageLocation.kt
+index 42ed19a..484e801 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/StorageLocation.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/StorageLocation.kt
+@@ -35,4 +35,5 @@ data class StorageLocation(
+     val backend: StorageBackend = StorageBackend.SAF,
+     val isBuiltin: Boolean = false,
+     val accessLevel: BuiltinAccessLevel? = null,
++    val allowRead: Boolean = false,
+ )
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsJsonCodec.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsJsonCodec.kt
+index fb50143..ea387fd 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsJsonCodec.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsJsonCodec.kt
+@@ -3,7 +3,6 @@ package com.danielealbano.androidremotecontrolmcp.data.repository
+ import android.util.Log
+ import com.danielealbano.androidremotecontrolmcp.data.model.BuiltinPermissions
+ import kotlinx.serialization.json.Json
+-import kotlinx.serialization.json.JsonNull
+ import kotlinx.serialization.json.add
+ import kotlinx.serialization.json.booleanOrNull
+ import kotlinx.serialization.json.buildJsonArray
+@@ -23,6 +22,7 @@ internal fun parseBuiltinPermissionsJson(json: String): Map<String, BuiltinPermi
+             val obj = value.jsonObject
+             key to
+                 BuiltinPermissions(
++                    allowRead = obj["allowRead"]?.jsonPrimitive?.booleanOrNull ?: false,
+                     allowWrite = obj["allowWrite"]?.jsonPrimitive?.booleanOrNull ?: false,
+                     allowDelete = obj["allowDelete"]?.jsonPrimitive?.booleanOrNull ?: false,
+                 )
+@@ -39,6 +39,7 @@ internal fun serializeBuiltinPermissions(perms: Map<String, BuiltinPermissions>)
+                 put(
+                     key,
+                     buildJsonObject {
++                        put("allowRead", value.allowRead)
+                         put("allowWrite", value.allowWrite)
+                         put("allowDelete", value.allowDelete)
+                     },
+@@ -60,32 +61,16 @@ internal fun parseStoredLocationsJson(json: String?): List<SettingsRepository.St
+                 val path = obj["path"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                 val treeUri = obj["treeUri"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                 val description = obj["description"]?.jsonPrimitive?.content ?: ""
+-                val allowWriteElement = obj["allowWrite"]
+-                // Missing allowWrite in persisted JSON means this is pre-permission-fields
+-                // data; default to true for backwards compatibility (old locations were
+-                // implicitly full-access).
+-                val allowWrite =
+-                    if (allowWriteElement == null || allowWriteElement is JsonNull) {
+-                        true
+-                    } else {
+-                        allowWriteElement.jsonPrimitive.booleanOrNull ?: false
+-                    }
+-                val allowDeleteElement = obj["allowDelete"]
+-                // Missing allowDelete in persisted JSON means this is pre-permission-fields
+-                // data; default to true for backwards compatibility (old locations were
+-                // implicitly full-access).
+-                val allowDelete =
+-                    if (allowDeleteElement == null || allowDeleteElement is JsonNull) {
+-                        true
+-                    } else {
+-                        allowDeleteElement.jsonPrimitive.booleanOrNull ?: false
+-                    }
++                val allowRead = obj["allowRead"]?.jsonPrimitive?.booleanOrNull ?: false
++                val allowWrite = obj["allowWrite"]?.jsonPrimitive?.booleanOrNull ?: false
++                val allowDelete = obj["allowDelete"]?.jsonPrimitive?.booleanOrNull ?: false
+                 SettingsRepository.StoredLocation(
+                     id = id,
+                     name = name,
+                     path = path,
+                     description = description,
+                     treeUri = treeUri,
++                    allowRead = allowRead,
+                     allowWrite = allowWrite,
+                     allowDelete = allowDelete,
+                 )
+@@ -96,8 +81,7 @@ internal fun parseStoredLocationsJson(json: String?): List<SettingsRepository.St
+         }
+     } catch (_: Exception) {
+         // Migration: try parsing old format (JSON object: {"locationId": "treeUri"}).
+-        // Old-format locations pre-date permission fields and were implicitly
+-        // full-access, so allowWrite and allowDelete default to true.
++        // Legacy records without explicit permission flags are denied by default.
+         try {
+             val jsonObject = Json.parseToJsonElement(json).jsonObject
+             jsonObject.map { (key, value) ->
+@@ -107,8 +91,9 @@ internal fun parseStoredLocationsJson(json: String?): List<SettingsRepository.St
+                     path = "/",
+                     description = "",
+                     treeUri = value.jsonPrimitive.content,
+-                    allowWrite = true,
+-                    allowDelete = true,
++                    allowRead = false,
++                    allowWrite = false,
++                    allowDelete = false,
+                 )
+             }
+         } catch (e: Exception) {
+@@ -129,6 +114,7 @@ internal fun serializeStoredLocationsJson(locations: List<SettingsRepository.Sto
+                         put("path", loc.path)
+                         put("description", loc.description)
+                         put("treeUri", loc.treeUri)
++                        put("allowRead", loc.allowRead)
+                         put("allowWrite", loc.allowWrite)
+                         put("allowDelete", loc.allowDelete)
+                     },
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepository.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepository.kt
+index be072bc..75e51e3 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepository.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepository.kt
+@@ -334,6 +334,7 @@ interface SettingsRepository :
+         val treeUri: String,
+         val allowWrite: Boolean = false,
+         val allowDelete: Boolean = false,
++        val allowRead: Boolean = false,
+     )
+ 
+     /**
+@@ -368,6 +369,8 @@ interface SettingsRepository :
+      * @param locationId The storage location identifier.
+      * @param allowWrite Whether write operations are allowed.
+      */
++    suspend fun updateLocationAllowRead(locationId: String, allowRead: Boolean)
++
+     suspend fun updateLocationAllowWrite(
+         locationId: String,
+         allowWrite: Boolean,
+@@ -388,6 +391,8 @@ interface SettingsRepository :
+     suspend fun getBuiltinLocationPermissions(): Map<String, BuiltinPermissions>
+ 
+     /** Updates the allowWrite flag for a built-in location. */
++    suspend fun updateBuiltinLocationAllowRead(locationId: String, allowRead: Boolean)
++
+     suspend fun updateBuiltinLocationAllowWrite(
+         locationId: String,
+         allowWrite: Boolean,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImpl.kt
+index 97876d6..f3b4a74 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImpl.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImpl.kt
+@@ -839,6 +839,31 @@ class SettingsRepositoryImpl
+             }
+         }
+ 
++        override suspend fun updateLocationAllowRead(
++            locationId: String,
++            allowRead: Boolean,
++        ) {
++            dataStore.edit { prefs ->
++                val existing = parseStoredLocationsJson(prefs[AUTHORIZED_LOCATIONS_KEY]).toMutableList()
++                val index = existing.indexOfFirst { it.id == locationId }
++                if (index >= 0) {
++                    val description = existing[index].description
++                    val old = existing[index].allowRead
++                    existing[index] = existing[index].copy(allowRead = allowRead)
++                    prefs[AUTHORIZED_LOCATIONS_KEY] = serializeStoredLocationsJson(existing)
++                    settingsChangeLogger.submit(
++                        "storage_read:$locationId",
++                        old.toString(),
++                        allowRead.toString(),
++                    ) { _, n ->
++                        "Storage location '$description' read access ${if (n.toBoolean()) "allowed" else "revoked"}"
++                    }
++                } else {
++                    Log.w(TAG, "updateLocationAllowRead: location ${sanitizeLocationId(locationId)} not found, no-op")
++                }
++            }
++        }
++
+         override suspend fun updateLocationAllowWrite(
+             locationId: String,
+             allowWrite: Boolean,
+@@ -892,6 +917,25 @@ class SettingsRepositoryImpl
+         override suspend fun getBuiltinLocationPermissions(): Map<String, BuiltinPermissions> =
+             getBuiltinLocationPermissionsInternal(dataStore.data.first())
+ 
++        override suspend fun updateBuiltinLocationAllowRead(
++            locationId: String,
++            allowRead: Boolean,
++        ) {
++            dataStore.edit { prefs ->
++                val current = getBuiltinLocationPermissionsInternal(prefs)
++                val existing = current[locationId] ?: BuiltinPermissions()
++                val updated = current + (locationId to existing.copy(allowRead = allowRead))
++                prefs[BUILTIN_LOCATION_PERMISSIONS_KEY] = serializeBuiltinPermissions(updated)
++                settingsChangeLogger.submit(
++                    "storage_read:$locationId",
++                    existing.allowRead.toString(),
++                    allowRead.toString(),
++                ) { _, n ->
++                    "Storage location '$locationId' read access ${if (n.toBoolean()) "allowed" else "revoked"}"
++                }
++            }
++        }
++
+         override suspend fun updateBuiltinLocationAllowWrite(
+             locationId: String,
+             allowWrite: Boolean,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/FileTools.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/FileTools.kt
+index 0ff70a4..b128dc4 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/FileTools.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/FileTools.kt
+@@ -6,6 +6,7 @@ import com.danielealbano.androidremotecontrolmcp.data.model.ToolPermissionsConfi
+ import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
+ import com.danielealbano.androidremotecontrolmcp.services.storage.FileOperationProvider
+ import com.danielealbano.androidremotecontrolmcp.services.storage.StorageLocationProvider
++import com.danielealbano.androidremotecontrolmcp.services.storage.storageFailure
+ import io.modelcontextprotocol.kotlin.sdk.server.Server
+ import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+ import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+@@ -57,10 +58,7 @@ class ListStorageLocationsHandler
+                                     } else {
+                                         put("available_bytes", JsonNull)
+                                     }
+-                                    // All storage locations are always readable by design — the StorageLocation
+-                                    // model has no allowRead field because read access is granted implicitly
+-                                    // when the user adds a location via the SAF picker.
+-                                    put("allow_read", true)
++                                    put("allow_read", location.allowRead)
+                                     put("allow_write", location.allowWrite)
+                                     put("allow_delete", location.allowDelete)
+                                     location.accessLevel?.let { level ->
+@@ -74,9 +72,8 @@ class ListStorageLocationsHandler
+             } catch (e: McpToolException) {
+                 throw e
+             } catch (e: Exception) {
+-                throw McpToolException.ActionFailed(
+-                    "Failed to list storage locations: ${e.message ?: "Unknown error"}",
+-                )
++                if (e is CancellationException) throw e
++                throw storageFailure("list_storage_locations", "storage_access", e)
+             }
+ 
+         fun register(
+@@ -87,9 +84,9 @@ class ListStorageLocationsHandler
+                 toolName = TOOL_NAME,
+                 name = "$toolNamePrefix$TOOL_NAME",
+                 description =
+-                    "Lists available storage locations. Includes built-in locations " +
++                    "Lists configured storage locations and their permissions. Includes built-in locations " +
+                         "(always available, no setup required) and user-added locations. " +
+-                        "Use the location ID from this list for all file operations. " +
++                        "Use the location ID from this list for file operations. Reading requires allow_read=true. " +
+                         "Built-in locations report access_level: full, partial (user granted a " +
+                         "limited photo/video selection or a per-type subset), or owned_only.",
+                 inputSchema =
+@@ -170,9 +167,8 @@ class ListFilesHandler
+             } catch (e: McpToolException) {
+                 throw e
+             } catch (e: Exception) {
+-                throw McpToolException.ActionFailed(
+-                    "Failed to list files: ${e.message ?: "Unknown error"}",
+-                )
++                if (e is CancellationException) throw e
++                throw storageFailure("list_files", "storage_access", e)
+             }
+ 
+         fun register(
+@@ -274,9 +270,8 @@ class ReadFileHandler
+             } catch (e: McpToolException) {
+                 throw e
+             } catch (e: Exception) {
+-                throw McpToolException.ActionFailed(
+-                    "Failed to read file: ${e.message ?: "Unknown error"}",
+-                )
++                if (e is CancellationException) throw e
++                throw storageFailure("read_file", "storage_access", e)
+             }
+ 
+         fun register(
+@@ -360,9 +355,8 @@ class WriteFileHandler
+             } catch (e: McpToolException) {
+                 throw e
+             } catch (e: Exception) {
+-                throw McpToolException.ActionFailed(
+-                    "Failed to write file: ${e.message ?: "Unknown error"}",
+-                )
++                if (e is CancellationException) throw e
++                throw storageFailure("write_file", "storage_access", e)
+             }
+ 
+         fun register(
+@@ -436,9 +430,8 @@ class AppendFileHandler
+             } catch (e: McpToolException) {
+                 throw e
+             } catch (e: Exception) {
+-                throw McpToolException.ActionFailed(
+-                    "Failed to append to file: ${e.message ?: "Unknown error"}",
+-                )
++                if (e is CancellationException) throw e
++                throw storageFailure("append_file", "storage_access", e)
+             }
+ 
+         fun register(
+@@ -515,9 +508,8 @@ class FileReplaceHandler
+             } catch (e: McpToolException) {
+                 throw e
+             } catch (e: Exception) {
+-                throw McpToolException.ActionFailed(
+-                    "Failed to replace in file: ${e.message ?: "Unknown error"}",
+-                )
++                if (e is CancellationException) throw e
++                throw storageFailure("replace_in_file", "storage_access", e)
+             }
+ 
+         fun register(
+@@ -612,9 +604,8 @@ class DownloadFromUrlHandler
+             } catch (e: McpToolException) {
+                 throw e
+             } catch (e: Exception) {
+-                throw McpToolException.ActionFailed(
+-                    "Failed to download file: ${e.message ?: "Unknown error"}",
+-                )
++                if (e is CancellationException) throw e
++                throw storageFailure("download_from_url", "storage_access", e)
+             }
+ 
+         fun register(
+@@ -688,9 +679,8 @@ class DeleteFileHandler
+             } catch (e: McpToolException) {
+                 throw e
+             } catch (e: Exception) {
+-                throw McpToolException.ActionFailed(
+-                    "Failed to delete file: ${e.message ?: "Unknown error"}",
+-                )
++                if (e is CancellationException) throw e
++                throw storageFailure("delete_file", "storage_access", e)
+             }
+ 
+         fun register(
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
+new file mode 100644
+index 0000000..ba08186
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
+@@ -0,0 +1,573 @@
++package com.danielealbano.androidremotecontrolmcp.services.mcp
++
++import android.content.Context
++import android.security.keystore.KeyGenParameterSpec
++import android.security.keystore.KeyProperties
++import android.util.Base64
++import com.danielealbano.androidremotecontrolmcp.data.model.BindingAddress
++import com.danielealbano.androidremotecontrolmcp.data.model.ServerConfig
++import kotlinx.coroutines.*
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import okhttp3.*
++import okhttp3.MediaType.Companion.toMediaType
++import okhttp3.RequestBody.Companion.toRequestBody
++import org.json.JSONObject
++import java.io.ByteArrayOutputStream
++import java.net.Proxy
++import java.security.KeyStore
++import java.util.concurrent.TimeUnit
++import javax.crypto.Cipher
++import javax.crypto.KeyGenerator
++import javax.crypto.SecretKey
++import javax.crypto.spec.GCMParameterSpec
++
++/** Opt-in relay through the existing authenticated local MCP listener. */
++object BrcReverseConnection {
++    private const val BASE = "https://oracle-vm.tail206eee.ts.net"
++    private const val WS = "wss://oracle-vm.tail206eee.ts.net/arc/connect"
++    private const val KEY = "arc_brc_reverse_v1"
++    private const val RECEIPT_KEY = "arc_brc_removal_v1"
++    private const val REMOVAL_INTENT = "removal_intent"
++    private const val REMOVAL_RECEIPT = "removal_receipt"
++    private val removalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++    private var removalJob: Job? = null
++    private val _removing = MutableStateFlow(false)
++    val removing = _removing.asStateFlow()
++    private const val MAX_REPLY = 16 * 1024 * 1024
++    private val tokenPattern = Regex("^arc_dev_[A-Za-z0-9_-]{43}$")
++    private val json = "application/json".toMediaType()
++    private val remote = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
++        .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
++        .readTimeout(20, TimeUnit.SECONDS).pingInterval(25, TimeUnit.SECONDS).build()
++    private val local = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
++        .followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(110, TimeUnit.SECONDS).build()
++    private val _status = MutableStateFlow("미등록")
++    val status = _status.asStateFlow()
++    private val _registered = MutableStateFlow(false)
++    val registered = _registered.asStateFlow()
++    private var context: Context? = null
++    private var config: ServerConfig? = null
++    private var scope: CoroutineScope? = null
++    private var socket: WebSocket? = null
++    private var request: Call? = null
++    private var task: Job? = null
++    private var retry: Job? = null
++    private var failures = 0
++    private var generation = 0L
++
++    private fun prefs(c: Context) = c.getSharedPreferences("brc_reverse", Context.MODE_PRIVATE)
++    private fun key(alias: String = KEY): SecretKey {
++        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
++        (store.getKey(alias, null) as? SecretKey)?.let { return it }
++        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
++            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
++                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
++        }.generateKey()
++    }
++    private fun seal(c: Context, token: String) {
++        require(tokenPattern.matches(token))
++        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
++        val value = Base64.encodeToString(cipher.iv + cipher.doFinal(token.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
++        check(prefs(c).edit().putString("sealed", value).commit())
++    }
++    private fun unseal(c: Context): String? {
++        val stored = prefs(c).getString("sealed", null) ?: return null
++        return runCatching {
++            val bytes = Base64.decode(stored, Base64.NO_WRAP)
++            require(bytes.size > 28)
++            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
++                init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
++            }
++            String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8).also {
++                require(tokenPattern.matches(it))
++            }
++        }.getOrNull()
++    }
++
++    private fun removalPending(c: Context) =
++        prefs(c).getBoolean(REMOVAL_INTENT, false) || prefs(c).contains(REMOVAL_RECEIPT)
++
++    private fun deleteKey(alias: String) {
++        KeyStore.getInstance("AndroidKeyStore").apply {
++            load(null)
++            if (containsAlias(alias)) deleteEntry(alias)
++            check(!containsAlias(alias))
++        }
++    }
++
++    private fun readReceipt(c: Context): RemovalReceipt? {
++        val encoded = prefs(c).getString(REMOVAL_RECEIPT, null) ?: return null
++        val bytes = Base64.decode(encoded, Base64.NO_WRAP)
++        require(bytes.size > 28)
++        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
++            init(Cipher.DECRYPT_MODE, key(RECEIPT_KEY), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
++            updateAAD("arc-unregister-receipt-v1".toByteArray(Charsets.UTF_8))
++        }
++        val obj = JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
++        return RemovalReceipt(obj.getString("operation_id"), obj.getString("receipt"))
++    }
++
++    private fun removalCall(action: String, credential: String, body: JSONObject): JSONObject {
++        val req = Request.Builder().url("$BASE/device/unregister/$action")
++            .header("Authorization", "Bearer $credential")
++            .post(body.toString().toRequestBody(json)).build()
++        return remote.newCall(req).execute().use {
++            check(it.isSuccessful)
++            JSONObject(readBounded(it, 8192))
++        }
++    }
++
++    private fun removalStorage(c: Context) = object : RemovalStorage {
++        override fun requested() = prefs(c).getBoolean(REMOVAL_INTENT, false)
++        override fun token() = unseal(c)
++        override fun receipt() = readReceipt(c)
++        override fun stage(receipt: RemovalReceipt) = synchronized(this@BrcReverseConnection) {
++            val obj = JSONObject().put("operation_id", receipt.operationId).put("receipt", receipt.proof)
++            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
++                init(Cipher.ENCRYPT_MODE, key(RECEIPT_KEY))
++                updateAAD("arc-unregister-receipt-v1".toByteArray(Charsets.UTF_8))
++            }
++            val encoded = Base64.encodeToString(cipher.iv + cipher.doFinal(obj.toString().toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
++            // Atomically replace the registration with a non-control receipt under a separate key.
++            check(prefs(c).edit().clear().putString(REMOVAL_RECEIPT, encoded).commit())
++            stopConnection()
++            _removing.value = true
++            _registered.value = true
++            _accountPending.value = false
++            _accountMessage.value = ""
++        }
++        override fun eraseRegistrationKey() = deleteKey(KEY)
++        override fun finish() = synchronized(this@BrcReverseConnection) {
++            check(prefs(c).edit().remove(REMOVAL_RECEIPT).remove(REMOVAL_INTENT).commit())
++            runCatching { deleteKey(RECEIPT_KEY) }
++            _removing.value = false
++            _registered.value = false
++            _accountPending.value = false
++            _accountMessage.value = ""
++        }
++    }
++
++    private val removalTransport = object : RemovalTransport {
++        override fun offer(token: String, begin: Boolean): RemovalReceipt? {
++            // Existing installations persist only a unique token, not a device ID.
++            val result = removalCall(if (begin) "begin" else "status", token, JSONObject().put("kind", "arc"))
++            return when (result.getString("state")) {
++                "active" -> { check(!begin); null }
++                "pending" -> RemovalReceipt(result.getString("operation_id"), result.getString("receipt"))
++                else -> error("Unexpected removal state")
++            }
++        }
++        override fun acknowledge(receipt: RemovalReceipt): RemovalOutcome {
++            val result = removalCall("ack", receipt.proof, JSONObject().put("operation_id", receipt.operationId))
++            check(result.getString("operation_id") == receipt.operationId)
++            return when (result.getString("state")) {
++                "complete" -> RemovalOutcome.COMPLETE
++                "forced" -> RemovalOutcome.FORCED
++                else -> error("Unexpected removal completion")
++            }
++        }
++    }
++
++    @Synchronized
++    private fun checkRemoval(c: Context) {
++        val app = c.applicationContext
++        if (removalJob?.isActive == true || (!prefs(app).contains("sealed") && !removalPending(app))) return
++        removalJob = removalScope.launch {
++            try {
++                var wait = 5000L
++                do {
++                    accountMutex.lock()
++                    try {
++                        val result = synchronizeRemoval(removalStorage(app), removalTransport)
++                        synchronized(this@BrcReverseConnection) {
++                            when (result) {
++                                RemovalOutcome.COMPLETE -> _status.value = "등록 해제 완료"
++                                RemovalOutcome.FORCED -> _status.value = "등록 해제 완료 (서버 강제 해제)"
++                                RemovalOutcome.ACTIVE -> Unit
++                            }
++                        }
++                    } catch (e: CancellationException) {
++                        throw e
++                    } catch (_: Exception) {
++                        if (removalPending(app)) _status.value = "등록 해제 대기 · 서버 응답 또는 로컬 정리 재시도 중"
++                    } finally {
++                        accountMutex.unlock()
++                    }
++                    if (!removalPending(app)) break
++                    delay(wait)
++                    wait = (wait * 2).coerceAtMost(60_000L)
++                } while (isActive)
++            } finally {
++                synchronized(this@BrcReverseConnection) {
++                    removalJob = null
++                    if (removalPending(app)) checkRemoval(app)
++                }
++            }
++        }
++    }
++
++    private val accountMutex = kotlinx.coroutines.sync.Mutex()
++    private val _accountPending = MutableStateFlow(false)
++    val accountPending = _accountPending.asStateFlow()
++    private val _accountMessage = MutableStateFlow("")
++    val accountMessage = _accountMessage.asStateFlow()
++    private val accountId = Regex("^[A-Za-z0-9_-]{32}$")
++    private val accountProof = Regex("^[A-Za-z0-9_-]{43}$")
++
++    private fun pending(c: Context): JSONObject? {
++        val encoded = prefs(c).getString("account_pending", null) ?: return null
++        return runCatching {
++            val bytes = Base64.decode(encoded, Base64.NO_WRAP)
++            require(bytes.size > 28)
++            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
++                init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
++                updateAAD("arc-account-pending-v1".toByteArray(Charsets.UTF_8))
++            }
++            JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)).also {
++                require(accountId.matches(it.getString("id")))
++                require(accountProof.matches(it.getString("verifier")))
++                require(it.getLong("expires") > System.currentTimeMillis())
++            }
++        }.getOrNull()
++    }
++
++    private fun clearPending(c: Context) {
++        check(prefs(c).edit().remove("account_pending").commit())
++        _accountPending.value = false
++    }
++
++    private fun savePending(c: Context, data: JSONObject) {
++        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
++            init(Cipher.ENCRYPT_MODE, key())
++            updateAAD("arc-account-pending-v1".toByteArray(Charsets.UTF_8))
++        }
++        val value = Base64.encodeToString(cipher.iv + cipher.doFinal(data.toString().toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
++        check(prefs(c).edit().putString("account_pending", value).commit())
++        _accountPending.value = true
++    }
++
++    private fun accountRequest(body: JSONObject): Pair<Int, JSONObject> {
++        val req = Request.Builder().url("$BASE/arc/enroll")
++            .post(body.toString().toRequestBody(json)).build()
++        return remote.newCall(req).execute().use {
++            it.code to JSONObject(readBounded(it, 8192))
++        }
++    }
++
++    suspend fun beginAccount(c: Context): String? = withContext(Dispatchers.IO) {
++        accountMutex.lock()
++        try {
++            if (prefs(c).contains("sealed") || removalPending(c)) return@withContext null
++            pending(c)?.let {
++                _accountPending.value = true
++                return@withContext "$BASE/arc/manage?connect=" + it.getString("id")
++            }
++            clearPending(c)
++            val random = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
++            val verifier = Base64.encodeToString(random, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
++            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
++            val challenge = Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
++            val (status, data) = accountRequest(JSONObject().put("action", "account_start")
++                .put("challenge", challenge).put("name", android.os.Build.MODEL.trim().take(128).ifBlank { "Android" }))
++            check(status in listOf(200, 201))
++            val id = data.getString("request_id")
++            check(accountId.matches(id))
++            savePending(c, JSONObject().put("id", id).put("verifier", verifier)
++                .put("expires", System.currentTimeMillis() + 5 * 60_000L))
++            _accountMessage.value = "브라우저에서 연결을 승인하세요."
++            "$BASE/arc/manage?connect=$id"
++        } catch (e: CancellationException) {
++            throw e
++        } catch (_: Exception) {
++            _accountMessage.value = "계정 연결을 시작하지 못했습니다. 다시 시도하세요."
++            null
++        } finally {
++            accountMutex.unlock()
++        }
++    }
++
++    suspend fun finishAccount(c: Context) = withContext(Dispatchers.IO) {
++        accountMutex.lock()
++        try {
++            if (removalPending(c)) return@withContext
++            if (prefs(c).contains("sealed")) {
++                if (prefs(c).contains("account_pending")) clearPending(c)
++                return@withContext
++            }
++            val data = pending(c)
++            if (data == null) {
++                if (prefs(c).contains("account_pending")) {
++                    clearPending(c)
++                    _accountMessage.value = "연결 요청이 만료되었습니다. 다시 연결하세요."
++                }
++                return@withContext
++            }
++            _accountPending.value = true
++            val (status, response) = accountRequest(JSONObject().put("action", "account_finish")
++                .put("request_id", data.getString("id")).put("verifier", data.getString("verifier")))
++            when (status) {
++                201 -> synchronized(this@BrcReverseConnection) {
++                    check(!prefs(c).contains("sealed") && !removalPending(c))
++                    seal(c, response.getString("token"))
++                    clearPending(c)
++                    _registered.value = true
++                    _accountMessage.value = ""
++                    _status.value = "등록됨 · 연결 준비"
++                    restart()
++                }
++                202 -> _accountMessage.value = "브라우저에서 연결을 승인하세요."
++                400, 409 -> {
++                    clearPending(c)
++                    _accountMessage.value = "요청이 만료되었거나 등록 한도에 도달했습니다. 다시 연결하세요."
++                }
++                else -> _accountMessage.value = "연결 상태를 확인하지 못했습니다. 다시 시도하세요."
++            }
++        } catch (e: CancellationException) {
++            throw e
++        } catch (_: Exception) {
++            _accountMessage.value = "연결 상태를 확인하지 못했습니다. 다시 시도하세요."
++        } finally {
++            accountMutex.unlock()
++        }
++    }
++
++    suspend fun cancelAccount(c: Context) = withContext(Dispatchers.IO) {
++        accountMutex.lock()
++        try {
++            clearPending(c)
++            _accountMessage.value = ""
++        } catch (_: Exception) {
++            _accountMessage.value = "연결 요청을 취소하지 못했습니다."
++        } finally {
++            accountMutex.unlock()
++        }
++    }
++
++    @Synchronized
++    fun refresh(c: Context) {
++        _removing.value = removalPending(c)
++        _registered.value = prefs(c).contains("sealed") || _removing.value
++        _accountPending.value = if (_registered.value) false else prefs(c).contains("account_pending")
++        if (_removing.value) _status.value = "등록 해제 대기"
++        checkRemoval(c)
++        if (_removing.value) return
++        if (socket == null && config == null) _status.value = if (_registered.value) "등록됨 · 서버 시작 필요" else "미등록"
++    }
++    suspend fun enroll(c: Context, input: String): Boolean = withContext(Dispatchers.IO) {
++        val code = input.trim()
++        if (!Regex("^[A-Za-z0-9_-]{32}$").matches(code)) { _status.value = "등록 코드 형식 확인"; return@withContext false }
++        if (prefs(c).contains("sealed") || removalPending(c)) return@withContext false
++        if (prefs(c).contains("account_pending")) return@withContext false
++        _status.value = "등록 중"
++        try {
++            val req = Request.Builder().url("$BASE/arc/enroll")
++                .post(JSONObject().put("code", code).toString().toRequestBody(json)).build()
++            val token = remote.newCall(req).execute().use { response ->
++                check(response.code == 201)
++                JSONObject(readBounded(response, 8192)).getString("token")
++            }
++            synchronized(this@BrcReverseConnection) {
++                check(!prefs(c).contains("sealed") && !removalPending(c))
++                seal(c, token)
++                _registered.value = true
++                _status.value = "등록됨 · 연결 준비"
++                restart()
++            }
++            true
++        } catch (_: Exception) {
++            _status.value = "등록 실패 · 코드 또는 서버 상태 확인"
++            false
++        }
++    }
++    @Synchronized
++    fun forget(c: Context) {
++        if (!prefs(c).contains("sealed") && !removalPending(c)) return
++        if (!removalPending(c) && !prefs(c).edit().putBoolean(REMOVAL_INTENT, true).commit()) {
++            _status.value = "등록 해제 요청을 저장하지 못했습니다"
++            return
++        }
++        stopConnection()
++        _removing.value = true
++        _registered.value = true
++        _status.value = "등록 해제 대기"
++        checkRemoval(c)
++    }
++    @Synchronized
++    fun attach(c: Context, active: ServerConfig) {
++        context = c.applicationContext
++        config = active
++        refresh(c)
++        restart()
++    }
++    @Synchronized
++    fun detach() {
++        stopConnection()
++        config = null
++        context = null
++        _status.value = if (_registered.value) "등록됨 · 서버 중지" else "미등록"
++    }
++    private fun stopConnection() {
++        generation++
++        retry?.cancel()
++        task?.cancel()
++        request?.cancel()
++        socket?.cancel()
++        scope?.cancel()
++        retry = null
++        task = null
++        request = null
++        socket = null
++        scope = null
++    }
++    private fun restart() {
++        stopConnection()
++        val c = context ?: return
++        val cfg = config ?: return
++        if (removalPending(c)) { checkRemoval(c); return }
++        val token = unseal(c)
++        if (token == null) {
++            _status.value = if (_registered.value) "인증정보 오류 · 다시 등록" else "미등록"
++            return
++        }
++        if (!cfg.bearerTokenEnabled || cfg.bearerToken.isBlank() || cfg.httpsEnabled ||
++            cfg.bindingAddress == BindingAddress.SPECIFIC) {
++            _status.value = "서버 설정 확인 · HTTP 및 Bearer 인증 필요"
++            return
++        }
++        failures = 0
++        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++        connect(generation, cfg, token)
++    }
++    private fun connect(epoch: Long, cfg: ServerConfig, token: String) {
++        if (epoch != generation) return
++        _status.value = "연결 중"
++        val req = Request.Builder().url(WS).header("Authorization", "Bearer $token").build()
++        socket = remote.newWebSocket(req, object : WebSocketListener() {
++            override fun onOpen(webSocket: WebSocket, response: Response) {
++                synchronized(this@BrcReverseConnection) {
++                    if (epoch != generation || socket !== webSocket) { webSocket.cancel(); return }
++                    failures = 0
++                    _status.value = "온라인"
++                }
++            }
++            override fun onMessage(webSocket: WebSocket, text: String) {
++                synchronized(this@BrcReverseConnection) {
++                    if (epoch != generation || socket !== webSocket) return
++                    if (task?.isActive == true || text.length > 4 * 1024 * 1024) {
++                        webSocket.cancel()
++                        lost(epoch, webSocket, cfg, token, 0)
++                        return
++                    }
++                    val msg = runCatching { JSONObject(text) }.getOrNull()
++                    val id = msg?.optString("id").orEmpty()
++                    val name = msg?.optString("name").orEmpty()
++                    val args = msg?.optJSONObject("arguments")
++                    if (msg?.optString("type") != "call" || !Regex("^[a-f0-9-]{36}$").matches(id) ||
++                        !Regex("^android_[A-Za-z0-9_]{1,100}$").matches(name) || args == null) {
++                        webSocket.cancel()
++                        lost(epoch, webSocket, cfg, token, 0)
++                        return
++                    }
++                    task = scope?.launch {
++                        val answer = try {
++                            JSONObject().put("type", "result").put("id", id).put("result",
++                                invokeLocal(epoch, webSocket, cfg, id, name, args))
++                        } catch (_: Exception) {
++                            JSONObject().put("type", "error").put("id", id)
++                        }
++                        synchronized(this@BrcReverseConnection) {
++                            if (epoch == generation && socket === webSocket) {
++                                val output = answer.toString()
++                                task = null
++                                if (output.toByteArray(Charsets.UTF_8).size > MAX_REPLY || !webSocket.send(output)) {
++                                    webSocket.cancel()
++                                    lost(epoch, webSocket, cfg, token, 0)
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
++                synchronized(this@BrcReverseConnection) { lost(epoch, webSocket, cfg, token, response?.code ?: 0) }
++            }
++            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
++                synchronized(this@BrcReverseConnection) { lost(epoch, webSocket, cfg, token, if (code == 4410) 410 else 0) }
++            }
++            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
++                webSocket.close(code, null)
++            }
++        })
++    }
++    private fun lost(epoch: Long, ws: WebSocket, cfg: ServerConfig, token: String, http: Int) {
++        if (epoch != generation || socket !== ws) return
++        socket = null
++        request?.cancel()
++        task?.cancel()
++        request = null
++        task = null
++        if (http == 401 || http == 403 || http == 410) {
++            _status.value = "등록 상태 확인 중"
++            context?.let { checkRemoval(it) }
++        } else {
++            _status.value = "오프라인 · 재연결 중"
++        }
++        val wait = (1000L shl failures.coerceAtMost(6)) + kotlin.random.Random.nextLong(0, 1000)
++        failures++
++        retry = scope?.launch {
++            delay(wait)
++            synchronized(this@BrcReverseConnection) {
++                val c = context
++                if (c != null && removalPending(c)) checkRemoval(c)
++                else connect(epoch, cfg, token)
++            }
++        }
++    }
++    private fun invokeLocal(epoch: Long, ws: WebSocket, cfg: ServerConfig, id: String, name: String, args: JSONObject): JSONObject {
++        val rpc = JSONObject().put("jsonrpc", "2.0").put("id", id).put("method", "tools/call")
++            .put("params", JSONObject().put("name", name).put("arguments", args))
++        val req = Request.Builder().url("http://127.0.0.1:" + cfg.port + "/mcp")
++            .header("Authorization", "Bearer " + cfg.bearerToken)
++            .header("Accept", "application/json, text/event-stream")
++            .header("MCP-Protocol-Version", "2025-03-26")
++            .post(rpc.toString().toRequestBody(json)).build()
++        val call = local.newCall(req)
++        synchronized(this) {
++            check(epoch == generation && socket === ws)
++            request = call
++        }
++        try {
++            call.execute().use { response ->
++                check(response.isSuccessful && response.header("Mcp-Session-Id") == null)
++                val raw = readBounded(response, MAX_REPLY)
++                val values = if (response.header("Content-Type").orEmpty().contains("text/event-stream")) {
++                    raw.split(Regex("\\r?\\n\\r?\\n")).mapNotNull { block ->
++                        val data = block.lineSequence().filter { it.startsWith("data:") }
++                            .joinToString("\n") { it.substring(5).trimStart() }
++                        if (data.isBlank()) null else JSONObject(data)
++                    }
++                } else listOf(JSONObject(raw))
++                return values.first { it.optString("id") == id }.getJSONObject("result")
++            }
++        } finally {
++            synchronized(this) { if (request === call) request = null }
++        }
++    }
++    private fun readBounded(response: Response, max: Int): String {
++        val body = checkNotNull(response.body)
++        check(body.contentLength() <= max)
++        body.byteStream().use { input ->
++            val out = ByteArrayOutputStream()
++            val chunk = ByteArray(8192)
++            while (true) {
++                val n = input.read(chunk)
++                if (n < 0) break
++                check(out.size() + n <= max)
++                out.write(chunk, 0, n)
++            }
++            return out.toString(Charsets.UTF_8.name())
++        }
++    }
++}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
+index 6f32a87..514628a 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
+@@ -265,6 +265,7 @@ class McpServerService : Service() {
+                     localhostTunnelPort = listenerRules.tunnelListenerPort(config),
+                 )
+             mcpServer?.start()
++            BrcReverseConnection.attach(applicationContext, config)
+ 
+             // Warm the geolocation DB off the request path so the first /authorize doesn't pay the
+             // one-time gzip-inflate + mmap cost. Best-effort; a failure just leaves it lazy.
+@@ -400,6 +401,7 @@ class McpServerService : Service() {
+         // service onDestroy ANR threshold (~200s), so blocking the main thread here is acceptable.
+         stopTunnel()
+ 
++        BrcReverseConnection.detach()
+         // Stop the Ktor server gracefully
+         @Suppress("TooGenericExceptionCaught")
+         try {
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemoval.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemoval.kt
+new file mode 100644
+index 0000000..12ce5d9
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemoval.kt
+@@ -0,0 +1,39 @@
++package com.danielealbano.androidremotecontrolmcp.services.mcp
++
++internal data class RemovalReceipt(val operationId: String, val proof: String) {
++    init {
++        require(Regex("^[a-f0-9-]{36}$").matches(operationId))
++        require(Regex("^unreg_[A-Za-z0-9_-]{43}$").matches(proof))
++    }
++}
++
++internal enum class RemovalOutcome { ACTIVE, COMPLETE, FORCED }
++
++internal interface RemovalStorage {
++    fun requested(): Boolean
++    fun token(): String?
++    fun receipt(): RemovalReceipt?
++    fun stage(receipt: RemovalReceipt)
++    fun eraseRegistrationKey()
++    fun finish()
++}
++
++internal interface RemovalTransport {
++    fun offer(token: String, begin: Boolean): RemovalReceipt?
++    fun acknowledge(receipt: RemovalReceipt): RemovalOutcome
++}
++
++/** Recovery is driven by persisted state, never by a generic HTTP or socket error. */
++internal fun synchronizeRemoval(storage: RemovalStorage, transport: RemovalTransport): RemovalOutcome {
++    val receipt = storage.receipt() ?: run {
++        val token = storage.token() ?: error("Registration credential unavailable")
++        val offered = transport.offer(token, storage.requested()) ?: return RemovalOutcome.ACTIVE
++        storage.stage(offered)
++        offered
++    }
++    storage.eraseRegistrationKey()
++    val result = transport.acknowledge(receipt)
++    check(result != RemovalOutcome.ACTIVE)
++    storage.finish()
++    return result
++}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderImpl.kt
+index 4511bb4..8ab382c 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderImpl.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderImpl.kt
+@@ -58,6 +58,7 @@ class FileOperationProviderImpl
+             }
+             return withContext(ioDispatcher) {
+                 BuiltinStorageLocation.validatePath(path)
++                checkReadPermission(locationId)
+                 val directory =
+                     resolveDocumentFile(locationId, path)
+                         ?: throw McpToolException.ActionFailed(
+@@ -114,6 +115,7 @@ class FileOperationProviderImpl
+             }
+             return withContext(ioDispatcher) {
+                 BuiltinStorageLocation.validatePath(path)
++                checkReadPermission(locationId)
+                 require(offset >= 1) { "offset must be >= 1, got $offset" }
+                 val documentFile = resolveRegularFileOrThrow(locationId, path)
+ 
+@@ -170,6 +172,7 @@ class FileOperationProviderImpl
+             }
+             return withContext(ioDispatcher) {
+                 BuiltinStorageLocation.validatePath(path)
++                checkReadPermission(locationId)
+                 val documentFile = resolveRegularFileOrThrow(locationId, path)
+ 
+                 val fileName = documentFile.name ?: path.substringAfterLast('/')
+@@ -276,6 +279,7 @@ class FileOperationProviderImpl
+                 BuiltinStorageLocation.validatePath(path)
+                 checkAuthorization(locationId)
+                 checkWritePermission(locationId)
++                checkReadPermission(locationId)
+                 val documentFile = resolveRegularFileOrThrow(locationId, path)
+ 
+                 checkFileSize(documentFile)
+@@ -498,6 +502,13 @@ class FileOperationProviderImpl
+          * Checks that write operations are allowed for the given location.
+          * Throws [McpToolException.PermissionDenied] if not.
+          */
++        private suspend fun checkReadPermission(locationId: String) {
++            checkAuthorization(locationId)
++            if (!storageLocationProvider.isReadAllowed(locationId)) {
++                throw McpToolException.PermissionDenied("Read not allowed")
++            }
++        }
++
+         private suspend fun checkWritePermission(locationId: String) {
+             if (!storageLocationProvider.isWriteAllowed(locationId)) {
+                 Log.w(TAG, "Write permission denied for location: ${sanitizeLocationId(locationId)}")
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsImpl.kt
+index 828e952..3d25390 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsImpl.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsImpl.kt
+@@ -14,6 +14,7 @@ import com.danielealbano.androidremotecontrolmcp.data.repository.SettingsReposit
+ import com.danielealbano.androidremotecontrolmcp.di.IoDispatcher
+ import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
+ import dagger.hilt.android.qualifiers.ApplicationContext
++import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineDispatcher
+ import kotlinx.coroutines.withContext
+ import java.io.BufferedReader
+@@ -48,6 +49,7 @@ class MediaStoreFileOperationsImpl
+             withContext(ioDispatcher) {
+                 val builtin = resolveBuiltin(locationId)
+                 BuiltinStorageLocation.validatePath(path)
++                checkReadPermission(locationId)
+                 val targetRelativePath = buildRelativePathForListing(builtin, path)
+                 val cappedLimit = limit.coerceAtMost(FileOperationProvider.MAX_LIST_ENTRIES)
+ 
+@@ -200,6 +202,7 @@ class MediaStoreFileOperationsImpl
+                 }
+                 val builtin = resolveBuiltin(locationId)
+                 BuiltinStorageLocation.validatePath(path)
++                checkReadPermission(locationId)
+ 
+                 val uri = findFileOrThrow(builtin, path)
+                 checkFileSizeByUri(uri)
+@@ -244,6 +247,7 @@ class MediaStoreFileOperationsImpl
+             withContext(ioDispatcher) {
+                 val builtin = resolveBuiltin(locationId)
+                 BuiltinStorageLocation.validatePath(path)
++                checkReadPermission(locationId)
+                 val uri = findFileOrThrow(builtin, path)
+                 readFileBytesFromUri(
+                     context.contentResolver,
+@@ -281,8 +285,7 @@ class MediaStoreFileOperationsImpl
+             val existingUri = findFileInCollection(collection, relativePath, displayName, ownedOnly = true)
+ 
+             if (existingUri != null) {
+-                context.contentResolver.openOutputStream(existingUri, "wt")?.use { it.write(contentBytes) }
+-                    ?: throw McpToolException.ActionFailed("Failed to open file for writing: $path")
++                writeRegisteredFile(existingUri, contentBytes, "$locationId/$path", newlyInserted = false)
+             } else {
+                 val values =
+                     ContentValues().apply {
+@@ -290,17 +293,48 @@ class MediaStoreFileOperationsImpl
+                         put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                         put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                     }
+-                val insertUri =
++                val insertUri = try {
+                     context.contentResolver.insert(collection.uri, values)
+-                        ?: throw McpToolException.ActionFailed("Failed to create file: $path")
+-                context.contentResolver.openOutputStream(insertUri, "wt")?.use { it.write(contentBytes) }
+-                    ?: throw McpToolException.ActionFailed("Failed to write to new file: $path")
++                        ?: throw java.io.IOException("MediaStore returned no URI")
++                } catch (e: CancellationException) {
++                    throw e
++                } catch (e: Exception) {
++                    throw storageFailure("write_file", "mediastore_insert", e, "$locationId/$path")
++                }
++                writeRegisteredFile(insertUri, contentBytes, "$locationId/$path", newlyInserted = true)
+             }
+ 
+             Log.d(TAG, "Wrote ${contentBytes.size} bytes to $locationId/$path")
+             Unit
+         }
+ 
++        // Only roll back rows created by this request; never delete a pre-existing file.
++        @Suppress("TooGenericExceptionCaught")
++        private fun writeRegisteredFile(uri: Uri, bytes: ByteArray, location: String, newlyInserted: Boolean) {
++            var stage = if (newlyInserted) "open_new_file" else "open_registered_file"
++            try {
++                val stream = context.contentResolver.openOutputStream(uri, "wt")
++                    ?: throw java.io.IOException("Storage provider returned no output stream")
++                stream.use {
++                    stage = "write_content"
++                    it.write(bytes)
++                    stage = "close_output_stream"
++                }
++            } catch (e: Exception) {
++                val cleanup = if (newlyInserted) {
++                    try {
++                        if (context.contentResolver.delete(uri, null, null) > 0) "completed" else "unconfirmed"
++                    } catch (cleanupError: Exception) {
++                        if (cleanupError !== e) e.addSuppressed(cleanupError)
++                        Log.w(TAG, "Failed to clean newly inserted MediaStore row", cleanupError)
++                        "failed"
++                    }
++                } else "not_attempted_existing_file"
++                if (e is CancellationException) throw e
++                throw storageFailure("write_file", stage, e, location, cleanup)
++            }
++        }
++
+         // ─── appendFile ─────────────────────────────────────────────────────
+ 
+         override suspend fun appendFile(
+@@ -356,6 +390,7 @@ class MediaStoreFileOperationsImpl
+                 val builtin = resolveBuiltin(locationId)
+                 BuiltinStorageLocation.validatePath(path)
+                 checkWritePermission(locationId)
++                checkReadPermission(locationId)
+ 
+                 val uri = findOwnedFileOrThrow(builtin, path)
+                 checkFileSizeByUri(uri)
+@@ -684,6 +719,12 @@ class MediaStoreFileOperationsImpl
+             }
+         }
+ 
++        private suspend fun checkReadPermission(locationId: String) {
++            if (!storageLocationProvider.isReadAllowed(locationId)) {
++                throw McpToolException.PermissionDenied("Read not allowed")
++            }
++        }
++
+         private suspend fun checkWritePermission(locationId: String) {
+             if (!storageLocationProvider.isWriteAllowed(locationId)) {
+                 throw McpToolException.PermissionDenied("Write not allowed")
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageFailure.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageFailure.kt
+new file mode 100644
+index 0000000..222dafb
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageFailure.kt
+@@ -0,0 +1,53 @@
++package com.danielealbano.androidremotecontrolmcp.services.storage
++
++import android.system.ErrnoException
++import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
++import java.io.FileNotFoundException
++import java.io.IOException
++
++/** Preserve the cause; a failed open does not prove the requested file is absent. */
++internal fun storageFailure(
++    operation: String,
++    stage: String,
++    error: Exception,
++    context: String = "",
++    cleanup: String? = null,
++): McpToolException.ActionFailed {
++    val causes = generateSequence<Throwable>(error) { it.cause }.take(16).toList()
++    val errno = causes.filterIsInstance<ErrnoException>().firstOrNull()?.errno
++    val names = mapOf(
++        1 to "EPERM", 2 to "ENOENT", 5 to "EIO", 13 to "EACCES",
++        19 to "ENODEV", 28 to "ENOSPC", 30 to "EROFS", 116 to "ESTALE",
++        122 to "EDQUOT",
++    )
++    val systemError = names[errno] ?: names.values.firstOrNull { name ->
++        causes.any { cause -> Regex("\\b" + name + "\\b").containsMatchIn(cause.message.orEmpty()) }
++    }
++    val code = when {
++        causes.any { it is SecurityException } -> "ANDROID_PERMISSION_DENIED"
++        systemError in listOf("EACCES", "EPERM") -> "STORAGE_ACCESS_DENIED"
++        systemError == "EROFS" -> "STORAGE_READ_ONLY"
++        systemError in listOf("ENOSPC", "EDQUOT") -> "STORAGE_FULL"
++        systemError in listOf("ENODEV", "ESTALE") -> "STORAGE_UNAVAILABLE"
++        stage == "mediastore_insert" -> "MEDIASTORE_INSERT_FAILED"
++        stage == "open_new_file" -> "FILE_CREATE_FAILED"
++        stage == "open_registered_file" -> "MEDIASTORE_ENTRY_UNAVAILABLE"
++        systemError == "ENOENT" || causes.any { it is FileNotFoundException } -> "FILE_OPEN_FAILED"
++        causes.any { it is IOException } -> "STORAGE_IO_ERROR"
++        else -> "STORAGE_OPERATION_FAILED"
++    }
++    val message = buildString {
++        append("[").append(code).append("] ").append(operation)
++        append("; stage=").append(stage)
++        if (context.isNotEmpty()) append("; location=").append(context)
++        if (systemError != null) append("; system_error=").append(systemError)
++        val number = errno ?: names.entries.firstOrNull { it.value == systemError }?.key
++        if (number != null) append("; errno=").append(number)
++        if (cleanup != null) append("; cleanup=").append(cleanup)
++        append(". ").append(error.message ?: "Storage operation failed")
++        if (systemError == "ENOENT") {
++            append(". Check the file, storage availability and OS/provider access restrictions.")
++        }
++    }
++    return McpToolException.ActionFailed(message, error)
++}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProvider.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProvider.kt
+index df91e64..7e4c2e7 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProvider.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProvider.kt
+@@ -70,6 +70,8 @@ interface StorageLocationProvider {
+      *
+      * @return true if the location exists and has allowWrite=true; false otherwise.
+      */
++    suspend fun isReadAllowed(locationId: String): Boolean
++
+     suspend fun isWriteAllowed(locationId: String): Boolean
+ 
+     /**
+@@ -85,6 +87,8 @@ interface StorageLocationProvider {
+      * @param locationId The storage location identifier.
+      * @param allowWrite Whether write operations are allowed.
+      */
++    suspend fun updateLocationAllowRead(locationId: String, allowRead: Boolean)
++
+     suspend fun updateLocationAllowWrite(
+         locationId: String,
+         allowWrite: Boolean,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderImpl.kt
+index 1ce2f3d..eac1ea4 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderImpl.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderImpl.kt
+@@ -43,6 +43,7 @@ class StorageLocationProviderImpl
+                         description = loc.description,
+                         treeUri = loc.treeUri,
+                         availableBytes = queryAvailableBytes(loc.treeUri),
++                        allowRead = loc.allowRead,
+                         allowWrite = loc.allowWrite,
+                         allowDelete = loc.allowDelete,
+                     )
+@@ -172,11 +173,19 @@ class StorageLocationProviderImpl
+                 description = stored.description,
+                 treeUri = stored.treeUri,
+                 availableBytes = queryAvailableBytes(stored.treeUri),
++                allowRead = stored.allowRead,
+                 allowWrite = stored.allowWrite,
+                 allowDelete = stored.allowDelete,
+             )
+         }
+ 
++        override suspend fun isReadAllowed(locationId: String): Boolean {
++            if (BuiltinStorageLocation.isBuiltinId(locationId)) {
++                return settingsRepository.getBuiltinLocationPermissions()[locationId]?.allowRead ?: false
++            }
++            return settingsRepository.getStoredLocations().find { it.id == locationId }?.allowRead ?: false
++        }
++
+         override suspend fun isWriteAllowed(locationId: String): Boolean {
+             if (BuiltinStorageLocation.isBuiltinId(locationId)) {
+                 return settingsRepository.getBuiltinLocationPermissions()[locationId]?.allowWrite ?: false
+@@ -191,6 +200,19 @@ class StorageLocationProviderImpl
+             return settingsRepository.getStoredLocations().find { it.id == locationId }?.allowDelete ?: false
+         }
+ 
++        override suspend fun updateLocationAllowRead(
++            locationId: String,
++            allowRead: Boolean,
++        ) {
++            if (BuiltinStorageLocation.isBuiltinId(locationId)) {
++                settingsRepository.updateBuiltinLocationAllowRead(locationId, allowRead)
++                Log.i(TAG, "Updated allowRead=$allowRead for builtin: ${sanitizeLocationId(locationId)}")
++                return
++            }
++            settingsRepository.updateLocationAllowRead(locationId, allowRead)
++            Log.i(TAG, "Updated allowRead=$allowRead for location: ${sanitizeLocationId(locationId)}")
++        }
++
+         override suspend fun updateLocationAllowWrite(
+             locationId: String,
+             allowWrite: Boolean,
+@@ -238,6 +260,7 @@ class StorageLocationProviderImpl
+                     description = "",
+                     treeUri = "",
+                     availableBytes = availableBytes,
++                    allowRead = perms.allowRead,
+                     allowWrite = perms.allowWrite,
+                     allowDelete = perms.allowDelete,
+                     backend = StorageBackend.MEDIA_STORE,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt
+index 6712af2..98ac4fe 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt
+@@ -106,6 +106,9 @@ class MainActivity : ComponentActivity() {
+ 
+     override fun onResume() {
+         super.onResume()
++        lifecycleScope.launch {
++            com.danielealbano.androidremotecontrolmcp.services.mcp.BrcReverseConnection.finishAccount(applicationContext)
++        }
+         viewModel.refreshPermissionStatus(this)
+         // The device's addresses may have changed meanwhile (the Specific IP must be one of them)
+         viewModel.refreshListenerCheck()
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/BrcReverseCard.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/BrcReverseCard.kt
+new file mode 100644
+index 0000000..f43c8fb
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/BrcReverseCard.kt
+@@ -0,0 +1,132 @@
++package com.danielealbano.androidremotecontrolmcp.ui.screens
++
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.Button
++import androidx.compose.material3.ElevatedCard
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.LocalUriHandler
++import androidx.compose.ui.text.input.PasswordVisualTransformation
++import androidx.compose.ui.unit.dp
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import com.danielealbano.androidremotecontrolmcp.services.mcp.BrcReverseConnection
++import kotlinx.coroutines.launch
++
++@Composable
++fun BrcReverseCard() {
++    val context = LocalContext.current
++    val uriHandler = LocalUriHandler.current
++    val scope = rememberCoroutineScope()
++    val status by BrcReverseConnection.status.collectAsStateWithLifecycle()
++    val registered by BrcReverseConnection.registered.collectAsStateWithLifecycle()
++    val removing by BrcReverseConnection.removing.collectAsStateWithLifecycle()
++    val accountPending by BrcReverseConnection.accountPending.collectAsStateWithLifecycle()
++    val accountMessage by BrcReverseConnection.accountMessage.collectAsStateWithLifecycle()
++    var code by remember { mutableStateOf("") }
++    var expanded by remember { mutableStateOf(false) }
++    var busy by remember { mutableStateOf(false) }
++    var confirm by remember { mutableStateOf(false) }
++    LaunchedEffect(Unit) { BrcReverseConnection.refresh(context) }
++    ElevatedCard(Modifier.fillMaxWidth()) {
++        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
++                verticalAlignment = Alignment.CenterVertically) {
++                Text("ARC 원격 연결", style = MaterialTheme.typography.titleMedium,
++                    modifier = Modifier.weight(1f))
++                Text(if (registered) if (status == "온라인") "온라인" else "등록됨" else "미등록",
++                    style = MaterialTheme.typography.labelMedium,
++                    color = if (status == "온라인") MaterialTheme.colorScheme.primary
++                    else MaterialTheme.colorScheme.onSurfaceVariant)
++            }
++            if (removing) {
++                Text(status, style = MaterialTheme.typography.bodySmall)
++                Text("서버와 등록 해제를 동기화하는 중입니다. 원격 제어는 중단됩니다.", style = MaterialTheme.typography.bodySmall)
++                TextButton(onClick = { BrcReverseConnection.forget(context) }) { Text("다시 확인") }
++            } else if (!registered) {
++                if (accountPending) {
++                    Text(accountMessage.ifBlank { "브라우저에서 연결을 승인하세요." },
++                        style = MaterialTheme.typography.bodySmall)
++                    Button(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
++                        busy = true
++                        scope.launch {
++                            try {
++                                BrcReverseConnection.finishAccount(context.applicationContext)
++                                if (!BrcReverseConnection.registered.value) {
++                                    if (BrcReverseConnection.accountPending.value) {
++                                        BrcReverseConnection.beginAccount(context.applicationContext)?.let { uriHandler.openUri(it) }
++                                    }
++                                }
++                            } finally { busy = false }
++                        }
++                    }) { Text("계정 연결 계속") }
++                    TextButton(enabled = !busy, onClick = {
++                        scope.launch { BrcReverseConnection.cancelAccount(context.applicationContext) }
++                    }) { Text("취소") }
++                } else if (expanded) {
++                    Text("관리 페이지에서 발급한 코드를 입력하세요.",
++                        style = MaterialTheme.typography.bodySmall)
++                    OutlinedTextField(value = code, onValueChange = { if (it.length <= 64) code = it },
++                        label = { Text("등록 코드") }, singleLine = true,
++                        visualTransformation = PasswordVisualTransformation(),
++                        modifier = Modifier.fillMaxWidth(), enabled = !busy)
++                    if (status != "미등록") Text(status, style = MaterialTheme.typography.bodySmall)
++                    Button(modifier = Modifier.fillMaxWidth(),
++                        enabled = !busy && Regex("^[A-Za-z0-9_-]{32}$").matches(code.trim()),
++                        onClick = {
++                            val entered = code
++                            code = ""
++                            busy = true
++                            scope.launch {
++                                try { BrcReverseConnection.enroll(context.applicationContext, entered) }
++                                finally { busy = false }
++                            }
++                        }) { Text(if (busy) "등록 중" else "Android 기기 등록") }
++                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
++                        TextButton(onClick = { expanded = false; code = "" }, enabled = !busy) { Text("취소") }
++                        TextButton(onClick = { uriHandler.openUri("https://oracle-vm.tail206eee.ts.net/arc/manage") }) {
++                            Text("등록 코드 발급")
++                        }
++                    }
++                } else {
++                    if (accountMessage.isNotBlank()) Text(accountMessage, style = MaterialTheme.typography.bodySmall)
++                    Button(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
++                        busy = true
++                        scope.launch {
++                            try {
++                                BrcReverseConnection.beginAccount(context.applicationContext)?.let { uriHandler.openUri(it) }
++                            } finally { busy = false }
++                        }
++                    }) { Text("계정 연결") }
++                    TextButton(enabled = !busy, onClick = { expanded = true }) { Text("등록 코드로 연결") }
++                }
++            } else {
++                if (status != "온라인") Text(status, style = MaterialTheme.typography.bodySmall)
++                TextButton(onClick = { confirm = true }) { Text("연결 해제") }
++            }
++        }
++    }
++    if (confirm) AlertDialog(
++        onDismissRequest = { confirm = false },
++        title = { Text("연결 해제") },
++        text = { Text("서버에 등록 해제를 요청하고 이 앱의 등록 정보를 정리합니다. 연결이 끊겨도 다음 실행에서 이어집니다.") },
++        confirmButton = { TextButton(onClick = { BrcReverseConnection.forget(context); expanded = false; confirm = false }) { Text("해제") } },
++        dismissButton = { TextButton(onClick = { confirm = false }) { Text("취소") } },
++    )
++}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
+index 485939b..ccdef87 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
+@@ -99,6 +99,7 @@ fun ServerScreen(
+     val tunnelStatus by viewModel.tunnelStatus.collectAsStateWithLifecycle()
+     val listenerCheck by viewModel.listenerCheck.collectAsStateWithLifecycle()
+ 
++    val reverseRegistered by com.danielealbano.androidremotecontrolmcp.services.mcp.BrcReverseConnection.registered.collectAsStateWithLifecycle()
+     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
+     val isBatteryOptimizationIgnored by viewModel.isBatteryOptimizationIgnored.collectAsStateWithLifecycle()
+     val pendingApprovalCount by viewModel.pendingApprovalCount.collectAsStateWithLifecycle()
+@@ -159,7 +160,7 @@ fun ServerScreen(
+                 onDismiss = { arcTunnelViewModel.dismissCtAlert() },
+             )
+ 
+-            if (serverConfig.bindingAddress == BindingAddress.LOCALHOST && !serverConfig.tunnelEnabled) {
++            if (serverConfig.bindingAddress == BindingAddress.LOCALHOST && !serverConfig.tunnelEnabled && !reverseRegistered) {
+                 NetworkAccessSuggestionCard(
+                     enabled = serverStatus is ServerStatus.Stopped,
+                     onEnableFreeTunnel = {
+@@ -209,6 +210,9 @@ fun ServerScreen(
+ 
+             Spacer(Modifier.height(16.dp))
+ 
++            BrcReverseCard()
++            Spacer(Modifier.height(16.dp))
++
+             ConnectionInfoCard(
+                 bindingAddress = serverConfig.bindingAddress,
+                 bindHost = serverConfig.bindHost,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/StorageSettingsScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/StorageSettingsScreen.kt
+index a0a63a3..6977e70 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/StorageSettingsScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/StorageSettingsScreen.kt
+@@ -178,6 +178,9 @@ fun StorageSettingsScreen(
+                         accessLevel = location.accessLevel,
+                         readMediaPermissions = readMediaPermissions,
+                         requestPermissions = requestPermissions,
++                        onAllowReadChange = { enabled ->
++                            viewModel.updateLocationAllowRead(location.id, enabled)
++                        },
+                         onAllowWriteChange = { enabled ->
+                             viewModel.updateLocationAllowWrite(location.id, enabled)
+                         },
+@@ -241,6 +244,9 @@ fun StorageSettingsScreen(
+                                 deleteDialogLocation = location
+                                 showDeleteDialog = true
+                             },
++                            onAllowReadChange = { enabled ->
++                                viewModel.updateLocationAllowRead(location.id, enabled)
++                            },
+                             onAllowWriteChange = { enabled ->
+                                 viewModel.updateLocationAllowWrite(location.id, enabled)
+                             },
+@@ -549,6 +555,7 @@ private fun StorageLocationRow(
+     location: StorageLocation,
+     onEdit: () -> Unit,
+     onDelete: () -> Unit,
++    onAllowReadChange: (Boolean) -> Unit,
+     onAllowWriteChange: (Boolean) -> Unit,
+     onAllowDeleteChange: (Boolean) -> Unit,
+ ) {
+@@ -595,60 +602,12 @@ private fun StorageLocationRow(
+                 )
+             }
+         }
+-        Row(
+-            modifier =
+-                Modifier
+-                    .fillMaxWidth()
+-                    .padding(start = 0.dp, top = 2.dp, bottom = 4.dp),
+-            verticalAlignment = Alignment.CenterVertically,
+-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+-        ) {
+-            // Spoken with the location's name, on the label (the row reads it): rows of several locations look alike
+-            val allowWriteOn = stringResource(R.string.storage_location_allow_write_on, location.name)
+-            Row(
+-                modifier =
+-                    Modifier.toggleable(
+-                        value = location.allowWrite,
+-                        role = Role.Switch,
+-                        onValueChange = onAllowWriteChange,
+-                    ),
+-                verticalAlignment = Alignment.CenterVertically,
+-            ) {
+-                Text(
+-                    text = stringResource(R.string.storage_location_allow_write_label),
+-                    style = MaterialTheme.typography.bodySmall,
+-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+-                    modifier = Modifier.semantics { contentDescription = allowWriteOn },
+-                )
+-                Spacer(modifier = Modifier.width(4.dp))
+-                Switch(
+-                    checked = location.allowWrite,
+-                    onCheckedChange = null,
+-                )
+-            }
+-            val allowDeleteOn = stringResource(R.string.storage_location_allow_delete_on, location.name)
+-            Row(
+-                modifier =
+-                    Modifier.toggleable(
+-                        value = location.allowDelete,
+-                        role = Role.Switch,
+-                        onValueChange = onAllowDeleteChange,
+-                    ),
+-                verticalAlignment = Alignment.CenterVertically,
+-            ) {
+-                Text(
+-                    text = stringResource(R.string.storage_location_allow_delete_label),
+-                    style = MaterialTheme.typography.bodySmall,
+-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+-                    modifier = Modifier.semantics { contentDescription = allowDeleteOn },
+-                )
+-                Spacer(modifier = Modifier.width(4.dp))
+-                Switch(
+-                    checked = location.allowDelete,
+-                    onCheckedChange = null,
+-                )
+-            }
+-        }
++        StoragePermissionControls(
++            location = location,
++            onAllowReadChange = onAllowReadChange,
++            onAllowWriteChange = onAllowWriteChange,
++            onAllowDeleteChange = onAllowDeleteChange,
++        )
+     }
+ }
+ 
+@@ -659,6 +618,7 @@ private fun BuiltinStorageLocationRow(
+     accessLevel: BuiltinAccessLevel?,
+     readMediaPermissions: List<String>,
+     requestPermissions: List<String>,
++    onAllowReadChange: (Boolean) -> Unit,
+     onAllowWriteChange: (Boolean) -> Unit,
+     onAllowDeleteChange: (Boolean) -> Unit,
+     onRequestPermission: (List<String>) -> Unit,
+@@ -670,7 +630,15 @@ private fun BuiltinStorageLocationRow(
+                 .padding(vertical = 4.dp),
+     ) {
+         Text(
+-            text = location.name,
++            text = stringResource(when (BuiltinStorageLocation.fromLocationId(location.id)) {
++                BuiltinStorageLocation.DOWNLOADS -> R.string.storage_name_downloads
++                BuiltinStorageLocation.PICTURES -> R.string.storage_name_pictures
++                BuiltinStorageLocation.MOVIES -> R.string.storage_name_movies
++                BuiltinStorageLocation.MUSIC -> R.string.storage_name_music
++                BuiltinStorageLocation.DCIM -> R.string.storage_name_dcim
++                BuiltinStorageLocation.RECORDINGS -> R.string.storage_name_recordings
++                null -> R.string.storage_builtin_locations_title
++            }),
+             style = MaterialTheme.typography.bodyLarge,
+             fontWeight = FontWeight.Medium,
+         )
+@@ -679,60 +647,21 @@ private fun BuiltinStorageLocationRow(
+             style = MaterialTheme.typography.bodySmall,
+             color = MaterialTheme.colorScheme.onSurfaceVariant,
+         )
+-        Row(
+-            modifier =
+-                Modifier
+-                    .fillMaxWidth()
+-                    .padding(top = 2.dp, bottom = 4.dp),
+-            verticalAlignment = Alignment.CenterVertically,
+-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+-        ) {
+-            // Spoken with the location's name, on the label (the row reads it): rows of several locations look alike
+-            val allowWriteOn = stringResource(R.string.storage_location_allow_write_on, location.name)
+-            Row(
+-                modifier =
+-                    Modifier.toggleable(
+-                        value = location.allowWrite,
+-                        role = Role.Switch,
+-                        onValueChange = onAllowWriteChange,
+-                    ),
+-                verticalAlignment = Alignment.CenterVertically,
+-            ) {
+-                Text(
+-                    text = stringResource(R.string.storage_location_allow_write_label),
+-                    style = MaterialTheme.typography.bodySmall,
+-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+-                    modifier = Modifier.semantics { contentDescription = allowWriteOn },
+-                )
+-                Spacer(modifier = Modifier.width(4.dp))
+-                Switch(
+-                    checked = location.allowWrite,
+-                    onCheckedChange = null,
+-                )
+-            }
+-            val allowDeleteOn = stringResource(R.string.storage_location_allow_delete_on, location.name)
+-            Row(
+-                modifier =
+-                    Modifier.toggleable(
+-                        value = location.allowDelete,
+-                        role = Role.Switch,
+-                        onValueChange = onAllowDeleteChange,
+-                    ),
+-                verticalAlignment = Alignment.CenterVertically,
+-            ) {
+-                Text(
+-                    text = stringResource(R.string.storage_location_allow_delete_label),
+-                    style = MaterialTheme.typography.bodySmall,
+-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+-                    modifier = Modifier.semantics { contentDescription = allowDeleteOn },
+-                )
+-                Spacer(modifier = Modifier.width(4.dp))
+-                Switch(
+-                    checked = location.allowDelete,
+-                    onCheckedChange = null,
+-                )
+-            }
+-        }
++        Text(
++            text = stringResource(when (accessLevel) {
++                BuiltinAccessLevel.FULL -> R.string.storage_os_access_full
++                BuiltinAccessLevel.PARTIAL -> R.string.storage_os_access_partial
++                else -> R.string.storage_os_access_owned
++            }),
++            style = MaterialTheme.typography.bodySmall,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++        )
++        StoragePermissionControls(
++            location = location,
++            onAllowReadChange = onAllowReadChange,
++            onAllowWriteChange = onAllowWriteChange,
++            onAllowDeleteChange = onAllowDeleteChange,
++        )
+         if (readMediaPermissions.isNotEmpty()) {
+             OutlinedButton(
+                 onClick = { onRequestPermission(requestPermissions) },
+@@ -745,6 +674,37 @@ private fun BuiltinStorageLocationRow(
+     }
+ }
+ 
++@Composable
++private fun StoragePermissionControls(
++    location: StorageLocation,
++    onAllowReadChange: (Boolean) -> Unit,
++    onAllowWriteChange: (Boolean) -> Unit,
++    onAllowDeleteChange: (Boolean) -> Unit,
++) {
++    Column(Modifier.fillMaxWidth()) {
++        StoragePermissionSwitch(stringResource(R.string.storage_location_allow_read_label),
++            stringResource(R.string.storage_location_allow_read_on, location.path), location.allowRead, onAllowReadChange)
++        StoragePermissionSwitch(stringResource(R.string.storage_location_allow_write_label),
++            stringResource(R.string.storage_location_allow_write_on, location.path), location.allowWrite, onAllowWriteChange)
++        StoragePermissionSwitch(stringResource(R.string.storage_location_allow_delete_label),
++            stringResource(R.string.storage_location_allow_delete_on, location.path), location.allowDelete, onAllowDeleteChange)
++    }
++}
++
++@Composable
++private fun StoragePermissionSwitch(label: String, description: String, enabled: Boolean, onChange: (Boolean) -> Unit) {
++    Row(
++        modifier = Modifier.fillMaxWidth().toggleable(value = enabled, role = Role.Switch, onValueChange = onChange)
++            .semantics { contentDescription = description }.minimumInteractiveComponentSize(),
++        verticalAlignment = Alignment.CenterVertically,
++        horizontalArrangement = Arrangement.SpaceBetween,
++    ) {
++        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
++        Spacer(Modifier.width(8.dp))
++        Switch(checked = enabled, onCheckedChange = null)
++    }
++}
++
+ /** Permissions to request for a builtin location's grant button. */
+ internal fun builtinRequestPermissions(builtin: BuiltinStorageLocation?): List<String> {
+     val readMediaPermissions =
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
+index b58486a..19369fa 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
+@@ -465,6 +465,27 @@ class MainViewModel
+             }
+         }
+ 
++        @Suppress("TooGenericExceptionCaught")
++        fun updateLocationAllowRead(
++            locationId: String,
++            allowRead: Boolean,
++        ) {
++            viewModelScope.launch(ioDispatcher) {
++                try {
++                    storageLocationProvider.updateLocationAllowRead(locationId, allowRead)
++                    _storageLocations.update { locations ->
++                        locations.map { loc ->
++                            if (loc.id == locationId) loc.copy(allowRead = allowRead) else loc
++                        }
++                    }
++                } catch (e: Exception) {
++                    Logger.e(TAG, "Failed to update allowRead for $locationId", e)
++                    refreshStorageLocations()
++                    _storageError.tryEmit("Failed to update read permission: ${e.message}")
++                }
++            }
++        }
++
+         @Suppress("TooGenericExceptionCaught")
+         fun updateLocationAllowWrite(
+             locationId: String,
+diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
+index de9c294..8da57ca 100644
+--- a/app/src/main/res/values-ko/strings.xml
++++ b/app/src/main/res/values-ko/strings.xml
+@@ -300,7 +300,7 @@
+     <string name="connection_info_copy_all">모두 복사</string>
+     <string name="connection_info_share">공유</string>
+     <string name="storage_locations_title">저장 위치</string>
+-    <string name="storage_locations_description">MCP 도구에서 파일을 조작하려면 저장 위치를 추가하세요. 각 위치는 선택한 디렉터리에 대한 접근 권한을 부여합니다.</string>
++    <string name="storage_locations_description">디렉터리를 추가한 뒤 필요한 ARC 권한만 허용하세요.</string>
+     <string name="storage_location_no_locations">추가된 저장 위치가 없습니다. +를 눌러 추가하세요.</string>
+     <string name="storage_location_path_label">경로: %1$s</string>
+     <string name="storage_location_add_button">저장 위치 추가</string>
+@@ -328,11 +328,11 @@
+     <string name="storage_location_edit_description_of">%1$s 설명 편집</string>
+     <string name="storage_location_remove_named">저장 위치 %1$s 제거</string>
+     <string name="storage_builtin_locations_title">기본 저장 위치</string>
+-    <string name="storage_builtin_locations_description">항상 사용 가능합니다. 추가 설정 없이 MediaStore를 통해 파일을 읽고 씁니다.</string>
++    <string name="storage_builtin_locations_description">ARC 파일 접근은 기본적으로 차단됩니다. 필요한 권한만 허용하세요. Android 미디어 권한은 별도입니다.</string>
+     <string name="storage_user_locations_title">사용자 지정 위치</string>
+-    <string name="storage_builtin_grant_all_files">모든 파일 접근 허용</string>
+-    <string name="storage_builtin_all_files_granted">모든 파일 접근 허용됨</string>
+-    <string name="storage_builtin_manage_access">접근 권한 관리</string>
++    <string name="storage_builtin_grant_all_files">Android 미디어 권한 부여</string>
++    <string name="storage_builtin_all_files_granted">Android 미디어 권한 부여됨</string>
++    <string name="storage_builtin_manage_access">Android 미디어 권한 관리</string>
+     <string name="storage_file_size_limit_label">파일 크기 제한(MB)</string>
+     <string name="storage_file_size_limit_error">%1$d~%2$d MB 사이여야 합니다.</string>
+     <string name="storage_download_timeout_label">다운로드 제한 시간(초)</string>
+@@ -478,4 +478,15 @@
+     <string name="privacy_card_title">개인정보 노출이 걱정되나요?</string>
+     <string name="privacy_card_action">개인정보 보호 모드 설정</string>
+     <string name="privacy_card_dismiss">닫기</string>
++    <string name="storage_location_allow_read_label">읽기 허용</string>
++    <string name="storage_location_allow_read_on">%1$s 읽기 허용</string>
++    <string name="storage_name_downloads">다운로드</string>
++    <string name="storage_name_pictures">사진</string>
++    <string name="storage_name_movies">동영상</string>
++    <string name="storage_name_music">음악</string>
++    <string name="storage_name_dcim">카메라 (DCIM)</string>
++    <string name="storage_name_recordings">녹음</string>
++    <string name="storage_os_access_full">Android 권한: 지원되는 미디어 전체</string>
++    <string name="storage_os_access_partial">Android 권한: 선택한 미디어</string>
++    <string name="storage_os_access_owned">Android 권한: 앱 소유 파일만</string>
+ </resources>
+\ No newline at end of file
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index dc21f04..20324dc 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -346,7 +346,7 @@
+ 
+     <!-- Storage Locations -->
+     <string name="storage_locations_title">Storage Locations</string>
+-    <string name="storage_locations_description">Add storage locations to enable file operations via MCP tools. Each location grants access to a directory you choose.</string>
++    <string name="storage_locations_description">Add a directory, then enable only the ARC permissions you need.</string>
+     <string name="storage_location_no_locations">No storage locations added. Tap + to add one.</string>
+     <string name="storage_location_path_label">Path: %1$s</string>
+     <string name="storage_location_add_button">Add Storage Location</string>
+@@ -374,11 +374,11 @@
+     <string name="storage_location_edit_description_of">Edit the description of %1$s</string>
+     <string name="storage_location_remove_named">Remove storage location %1$s</string>
+     <string name="storage_builtin_locations_title">Built-in Locations</string>
+-    <string name="storage_builtin_locations_description">Always available. Use MediaStore to read and write files without additional setup.</string>
++    <string name="storage_builtin_locations_description">File access through ARC is denied by default. Enable only the permissions you need. Android media permissions are separate.</string>
+     <string name="storage_user_locations_title">User Locations</string>
+-    <string name="storage_builtin_grant_all_files">Grant access to all files</string>
+-    <string name="storage_builtin_all_files_granted">All files access granted</string>
+-    <string name="storage_builtin_manage_access">Manage access</string>
++    <string name="storage_builtin_grant_all_files">Grant Android media access</string>
++    <string name="storage_builtin_all_files_granted">Android media access granted</string>
++    <string name="storage_builtin_manage_access">Manage Android media access</string>
+     <string name="storage_file_size_limit_label">File Size Limit (MB)</string>
+     <string name="storage_file_size_limit_error">Must be between %1$d and %2$d MB</string>
+     <string name="storage_download_timeout_label">Download Timeout (seconds)</string>
+@@ -536,4 +536,15 @@
+     <string name="privacy_card_title">Worried about personal data?</string>
+     <string name="privacy_card_action">Set up Privacy Mode</string>
+     <string name="privacy_card_dismiss">Dismiss</string>
++    <string name="storage_location_allow_read_label">Allow read</string>
++    <string name="storage_location_allow_read_on">Allow read on %1$s</string>
++    <string name="storage_name_downloads">Downloads</string>
++    <string name="storage_name_pictures">Pictures</string>
++    <string name="storage_name_movies">Movies</string>
++    <string name="storage_name_music">Music</string>
++    <string name="storage_name_dcim">Camera (DCIM)</string>
++    <string name="storage_name_recordings">Recordings</string>
++    <string name="storage_os_access_full">Android permission: all supported media</string>
++    <string name="storage_os_access_partial">Android permission: selected media</string>
++    <string name="storage_os_access_owned">Android permission: app-owned files only</string>
+ </resources>
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImplTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImplTest.kt
+index 73a32fd..1a25aff 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImplTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImplTest.kt
+@@ -2,8 +2,10 @@ package com.danielealbano.androidremotecontrolmcp.data.repository
+ 
+ import android.util.Log
+ import androidx.datastore.core.DataStore
++import androidx.datastore.core.okio.OkioStorage
+ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+ import androidx.datastore.preferences.core.Preferences
++import androidx.datastore.preferences.core.PreferencesSerializer
+ import androidx.datastore.preferences.core.booleanPreferencesKey
+ import androidx.datastore.preferences.core.edit
+ import androidx.datastore.preferences.core.intPreferencesKey
+@@ -29,6 +31,8 @@ import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.test.TestScope
+ import kotlinx.coroutines.test.UnconfinedTestDispatcher
+ import kotlinx.coroutines.test.runTest
++import okio.FileSystem
++import okio.Path.Companion.toOkioPath
+ import org.junit.jupiter.api.AfterEach
+ import org.junit.jupiter.api.Assertions.assertEquals
+ import org.junit.jupiter.api.Assertions.assertFalse
+@@ -68,8 +72,12 @@ class SettingsRepositoryImplTest {
+         testFileCounter++
+         dataStore =
+             PreferenceDataStoreFactory.create(
++                storage = OkioStorage(
++                    fileSystem = FileSystem.SYSTEM,
++                    serializer = PreferencesSerializer,
++                    producePath = { File(tempDir, "test_settings_$testFileCounter.preferences_pb").toOkioPath() },
++                ),
+                 scope = testScope.backgroundScope,
+-                produceFile = { File(tempDir, "test_settings_$testFileCounter.preferences_pb") },
+             )
+         val changeLogger =
+             SettingsChangeLogger(
+@@ -1093,8 +1101,9 @@ class SettingsRepositoryImplTest {
+                         "content://com.android.externalstorage.documents/tree/primary%3ADownloads",
+                         result[0].treeUri,
+                     )
+-                    assertTrue(result[0].allowWrite)
+-                    assertTrue(result[0].allowDelete)
++                    assertFalse(result[0].allowRead)
++                    assertFalse(result[0].allowWrite)
++                    assertFalse(result[0].allowDelete)
+                 }
+ 
+             @Test
+@@ -1135,8 +1144,9 @@ class SettingsRepositoryImplTest {
+                     val result = repository.getStoredLocations()
+                     assertEquals(2, result.size)
+                     assertEquals("loc1", result[0].id)
+-                    assertTrue(result[0].allowWrite)
+-                    assertTrue(result[0].allowDelete)
++                    assertFalse(result[0].allowRead)
++                    assertFalse(result[0].allowWrite)
++                    assertFalse(result[0].allowDelete)
+                     assertEquals("loc2", result[1].id)
+                     assertEquals("Documents", result[1].name)
+                     assertEquals("/Documents", result[1].path)
+@@ -1304,8 +1314,9 @@ class SettingsRepositoryImplTest {
+                         "content://com.android.externalstorage.documents/tree/primary%3A",
+                         result[0].treeUri,
+                     )
+-                    assertTrue(result[0].allowWrite)
+-                    assertTrue(result[0].allowDelete)
++                    assertFalse(result[0].allowRead)
++                    assertFalse(result[0].allowWrite)
++                    assertFalse(result[0].allowDelete)
+                 }
+ 
+             @Test
+@@ -1330,16 +1341,16 @@ class SettingsRepositoryImplTest {
+                     assertEquals("primary", loc1.name)
+                     assertEquals("/", loc1.path)
+                     assertEquals("", loc1.description)
+-                    assertTrue(loc1.allowWrite)
+-                    assertTrue(loc1.allowDelete)
++                    assertFalse(loc1.allowWrite)
++                    assertFalse(loc1.allowDelete)
+ 
+                     assertTrue(loc2 != null)
+                     assertEquals("content://com.test/tree/secondary%3A", loc2!!.treeUri)
+                     assertEquals("secondary", loc2.name)
+                     assertEquals("/", loc2.path)
+                     assertEquals("", loc2.description)
+-                    assertTrue(loc2.allowWrite)
+-                    assertTrue(loc2.allowDelete)
++                    assertFalse(loc2.allowWrite)
++                    assertFalse(loc2.allowDelete)
+                 }
+ 
+             @Test
+@@ -1354,7 +1365,7 @@ class SettingsRepositoryImplTest {
+ 
+             @Test
+             @Suppress("MaxLineLength")
+-            fun `migration from stored location without permission fields defaults to allowWrite=true and allowDelete=true`() =
++            fun `migration from stored location without permission fields defaults to all permissions denied`() =
+                 testScope.runTest {
+                     val json =
+                         "[{\"id\":\"loc1\",\"name\":\"Downloads\"," +
+@@ -1367,13 +1378,14 @@ class SettingsRepositoryImplTest {
+ 
+                     assertEquals(1, result.size)
+                     assertEquals("loc1", result[0].id)
+-                    assertTrue(result[0].allowWrite)
+-                    assertTrue(result[0].allowDelete)
++                    assertFalse(result[0].allowRead)
++                    assertFalse(result[0].allowWrite)
++                    assertFalse(result[0].allowDelete)
+                 }
+ 
+             @Test
+             @Suppress("MaxLineLength")
+-            fun `migration from stored location with null permission fields defaults to allowWrite=true and allowDelete=true`() =
++            fun `migration from stored location with null permission fields defaults to all permissions denied`() =
+                 testScope.runTest {
+                     val json =
+                         "[{\"id\":\"loc1\",\"name\":\"Downloads\"," +
+@@ -1386,8 +1398,9 @@ class SettingsRepositoryImplTest {
+ 
+                     assertEquals(1, result.size)
+                     assertEquals("loc1", result[0].id)
+-                    assertTrue(result[0].allowWrite)
+-                    assertTrue(result[0].allowDelete)
++                    assertFalse(result[0].allowRead)
++                    assertFalse(result[0].allowWrite)
++                    assertFalse(result[0].allowDelete)
+                 }
+ 
+             @Test
+@@ -1715,6 +1728,38 @@ class SettingsRepositoryImplTest {
+     @Nested
+     @DisplayName("Builtin Location Permissions")
+     inner class BuiltinLocationPermissionsTests {
++        @Test
++        fun readPermissionIsIndependentAndPersisted() = testScope.runTest {
++            repository.updateBuiltinLocationAllowWrite("builtin:downloads", true)
++            assertFalse(repository.getBuiltinLocationPermissions().getValue("builtin:downloads").allowRead)
++            repository.updateBuiltinLocationAllowRead("builtin:downloads", true)
++            assertEquals(BuiltinPermissions(allowRead = true, allowWrite = true),
++                repository.getBuiltinLocationPermissions().getValue("builtin:downloads"))
++            repository.updateBuiltinLocationAllowRead("builtin:downloads", false)
++            assertEquals(BuiltinPermissions(allowWrite = true),
++                repository.getBuiltinLocationPermissions().getValue("builtin:downloads"))
++            assertFalse(repository.getBuiltinLocationPermissions()["builtin:pictures"]?.allowRead ?: false)
++            val json = dataStore.data.first()[stringPreferencesKey("builtin_location_permissions")]!!
++            assertFalse(parseBuiltinPermissionsJson(json).getValue("builtin:downloads").allowRead)
++            assertFalse(parseBuiltinPermissionsJson("""{"builtin:downloads":{"allowWrite":true}}""")
++                .getValue("builtin:downloads").allowRead)
++        }
++
++        @Test
++        fun safReadPermissionIsIndependentAndPersisted() = testScope.runTest {
++            val item = SettingsRepository.StoredLocation(
++                id = "saf-test", name = "Fixture", path = "/Fixture", description = "",
++                treeUri = "content://test/tree/fixture", allowWrite = true, allowDelete = true,
++            )
++            repository.addStoredLocation(item)
++            assertFalse(repository.getStoredLocations().single().allowRead)
++            repository.updateLocationAllowRead("saf-test", true)
++            assertEquals(item.copy(allowRead = true), repository.getStoredLocations().single())
++            repository.updateLocationAllowRead("saf-test", false)
++            assertEquals(item, repository.getStoredLocations().single())
++            assertEquals(item, parseStoredLocationsJson(serializeStoredLocationsJson(listOf(item))).single())
++        }
++
+         @Test
+         fun `getBuiltinLocationPermissions returns empty map when no data`() =
+             testScope.runTest {
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/FileToolsIntegrationTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/FileToolsIntegrationTest.kt
+index 2b35d8b..c58a1c5 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/FileToolsIntegrationTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/FileToolsIntegrationTest.kt
+@@ -79,8 +79,8 @@ class FileToolsIntegrationTest {
+                 // Second location assertions
+                 assertTrue(text.contains("Documents"))
+                 assertTrue(text.contains("Document files"))
+-                // Verify allow_read is always true for all locations
+-                assertTrue(text.contains("\"allow_read\":true"))
++                // Missing read permission is denied by default.
++                assertTrue(text.contains("\"allow_read\":false"))
+                 // Verify both permission combinations are present (write=true/delete=false AND write=false/delete=true)
+                 assertTrue(text.contains("\"allow_write\":true"))
+                 assertTrue(text.contains("\"allow_write\":false"))
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt
+new file mode 100644
+index 0000000..afdadf3
+--- /dev/null
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt
+@@ -0,0 +1,94 @@
++package com.danielealbano.androidremotecontrolmcp.services.mcp
++
++import org.junit.jupiter.api.Assertions.*
++import org.junit.jupiter.api.Test
++
++class RegistrationRemovalTest {
++    private val ticket = RemovalReceipt("12345678-1234-1234-1234-123456789abc", "unreg_" + "a".repeat(43))
++    private class Store : RemovalStorage {
++        var intent = false
++        var credential: String? = "device"
++        var saved: RemovalReceipt? = null
++        var key = true
++        var failStage = false
++        var failErase = false
++        var failFinish = false
++        override fun requested() = intent
++        override fun token() = credential
++        override fun receipt() = saved
++        override fun stage(receipt: RemovalReceipt) {
++            check(!failStage)
++            saved = receipt
++            credential = null
++        }
++        override fun eraseRegistrationKey() { check(!failErase); key = false }
++        override fun finish() { check(!failFinish); saved = null; intent = false }
++    }
++    private inner class Transport(val store: Store) : RemovalTransport {
++        var pending = false
++        var offline = false
++        var loseAck = false
++        var offers = 0
++        var acks = 0
++        var outcome = RemovalOutcome.COMPLETE
++        override fun offer(token: String, begin: Boolean): RemovalReceipt? {
++            offers++
++            check(!offline)
++            assertEquals("device", token)
++            if (begin) pending = true
++            return if (pending) ticket else null
++        }
++        override fun acknowledge(receipt: RemovalReceipt): RemovalOutcome {
++            acks++
++            assertEquals(ticket, receipt)
++            assertEquals(ticket, store.saved)
++            assertNull(store.credential)
++            assertFalse(store.key)
++            check(!loseAck)
++            return outcome
++        }
++    }
++    @Test fun activeRegistrationIsNotChanged() {
++        val s = Store(); val r = Transport(s)
++        assertEquals(RemovalOutcome.ACTIVE, synchronizeRemoval(s, r))
++        assertEquals("device", s.credential); assertTrue(s.key); assertEquals(0, r.acks)
++    }
++    @Test fun serverRequestClearsBeforeAcknowledgement() {
++        val s = Store(); val r = Transport(s); r.pending = true
++        assertEquals(RemovalOutcome.COMPLETE, synchronizeRemoval(s, r))
++        assertNull(s.credential); assertNull(s.saved); assertFalse(s.key)
++    }
++    @Test fun clientRequestSurvivesOfflineAndLostResponse() {
++        val s = Store(); val r = Transport(s); s.intent = true; r.offline = true
++        assertThrows(IllegalStateException::class.java) { synchronizeRemoval(s, r) }
++        assertTrue(s.intent); assertEquals("device", s.credential)
++        r.offline = false; r.loseAck = true
++        assertThrows(IllegalStateException::class.java) { synchronizeRemoval(s, r) }
++        assertNull(s.credential); assertEquals(ticket, s.saved)
++        r.loseAck = false
++        assertEquals(RemovalOutcome.COMPLETE, synchronizeRemoval(s, r))
++        assertEquals(2, r.offers); assertEquals(2, r.acks); assertNull(s.saved)
++    }
++    @Test fun failedCleanupNeverAcknowledges() {
++        val s = Store(); val r = Transport(s); r.pending = true; s.failStage = true
++        assertThrows(IllegalStateException::class.java) { synchronizeRemoval(s, r) }
++        assertEquals("device", s.credential); assertEquals(0, r.acks)
++        s.failStage = false; s.failErase = true
++        assertThrows(IllegalStateException::class.java) { synchronizeRemoval(s, r) }
++        assertEquals(ticket, s.saved); assertEquals(0, r.acks)
++        s.failErase = false
++        assertEquals(RemovalOutcome.COMPLETE, synchronizeRemoval(s, r))
++    }
++    @Test fun completionCanBeRetriedIfReceiptCleanupFails() {
++        val s = Store(); val r = Transport(s); r.pending = true; s.failFinish = true
++        assertThrows(IllegalStateException::class.java) { synchronizeRemoval(s, r) }
++        assertEquals(ticket, s.saved); assertFalse(s.key)
++        s.failFinish = false; r.outcome = RemovalOutcome.FORCED
++        assertEquals(RemovalOutcome.FORCED, synchronizeRemoval(s, r))
++        assertEquals(1, r.offers); assertEquals(2, r.acks); assertNull(s.saved)
++    }
++    @Test fun malformedReceiptRejected() {
++        assertThrows(IllegalArgumentException::class.java) { RemovalReceipt("wrong", ticket.proof) }
++        assertThrows(IllegalArgumentException::class.java) { RemovalReceipt(ticket.operationId, "device") }
++    }
++}
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderTest.kt
+index debcc9a..af827df 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderTest.kt
+@@ -82,6 +82,7 @@ class FileOperationProviderTest {
+         mockkStatic(DocumentFile::class)
+ 
+         every { mockContext.contentResolver } returns mockContentResolver
++        coEvery { mockStorageLocationProvider.isReadAllowed(any()) } returns true
+ 
+         provider =
+             FileOperationProviderImpl(
+@@ -94,6 +95,17 @@ class FileOperationProviderTest {
+             )
+     }
+ 
++    @Test
++    fun readDisabledDeniesSafListingTextBytesAndReplace() = runTest {
++        val id = "test-protected"
++        setupAuthorizedLocation(id)
++        coEvery { mockStorageLocationProvider.isReadAllowed(id) } returns false
++        assertThrows<McpToolException.PermissionDenied> { provider.listFiles(id, "", 0, 10) }
++        assertThrows<McpToolException.PermissionDenied> { provider.readFile(id, "probe.txt", 1, 10) }
++        assertThrows<McpToolException.PermissionDenied> { provider.readFileBytes(id, "probe.txt", 1024) }
++        assertThrows<McpToolException.PermissionDenied> { provider.replaceInFile(id, "probe.txt", "a", "b", false) }
++    }
++
+     @AfterEach
+     fun tearDown() {
+         unmockkStatic(android.util.Log::class)
+@@ -110,6 +122,7 @@ class FileOperationProviderTest {
+     private fun setupAuthorizedLocation(locationId: String) {
+         coEvery { mockStorageLocationProvider.isLocationAuthorized(locationId) } returns true
+         coEvery { mockStorageLocationProvider.getTreeUriForLocation(locationId) } returns mockTreeUri
++        coEvery { mockStorageLocationProvider.isReadAllowed(locationId) } returns true
+         coEvery { mockStorageLocationProvider.isWriteAllowed(locationId) } returns true
+         coEvery { mockStorageLocationProvider.isDeleteAllowed(locationId) } returns true
+     }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsTest.kt
+index db6d301..75feda3 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsTest.kt
+@@ -84,6 +84,7 @@ class MediaStoreFileOperationsTest {
+         every { mockContext.contentResolver } returns mockContentResolver
+         every { mockContext.packageName } returns "com.test.app"
+ 
++        coEvery { mockStorageLocationProvider.isReadAllowed(any()) } returns true
+         coEvery { mockStorageLocationProvider.isWriteAllowed(any()) } returns true
+         coEvery { mockStorageLocationProvider.isDeleteAllowed(any()) } returns true
+         coEvery { mockSettingsRepository.getServerConfig() } returns ServerConfig()
+@@ -103,6 +104,16 @@ class MediaStoreFileOperationsTest {
+             )
+     }
+ 
++    @Test
++    fun readDisabledDeniesMediaListingTextBytesAndReplace() = runTest {
++        val id = "builtin:downloads"
++        coEvery { mockStorageLocationProvider.isReadAllowed(id) } returns false
++        assertThrows<McpToolException.PermissionDenied> { operations.listFiles(id, "", 0, 10) }
++        assertThrows<McpToolException.PermissionDenied> { operations.readFile(id, "probe.txt", 1, 10) }
++        assertThrows<McpToolException.PermissionDenied> { operations.readFileBytes(id, "probe.txt", 1024) }
++        assertThrows<McpToolException.PermissionDenied> { operations.replaceInFile(id, "probe.txt", "a", "b", false) }
++    }
++
+     @AfterEach
+     fun tearDown() {
+         unmockkObject(BuiltinStorageLocation.DOWNLOADS)
+@@ -972,6 +983,66 @@ class MediaStoreFileOperationsTest {
+                 verify { mockContentResolver.insert(eq(fakeCollectionUri), any()) }
+             }
+ 
++        @Test
++        fun newFileOpenFailureRollsBackOnlyNewRow() = runTest {
++            stubFindOwnedFile(id = 1L, found = false)
++            val inserted = mockk<Uri>(relaxed = true)
++            every { mockContentResolver.insert(any(), any()) } returns inserted
++            val cause = java.io.FileNotFoundException("open failed: ENOENT")
++            every { mockContentResolver.openOutputStream(inserted, "wt") } throws cause
++            every { mockContentResolver.delete(inserted, null, null) } returns 1
++            val error = assertThrows<McpToolException.ActionFailed> {
++                operations.writeFile("builtin:downloads", "new.txt", "test")
++            }
++            assertTrue(error.message.orEmpty().contains("[FILE_CREATE_FAILED]"))
++            assertTrue(error.message.orEmpty().contains("cleanup=completed"))
++            assertTrue(error.message.orEmpty().contains("errno=2"))
++            assertEquals(cause, error.cause)
++            verify(exactly = 1) { mockContentResolver.delete(inserted, null, null) }
++        }
++
++        @Test
++        fun newFileCleanupFailurePreservesOriginalCause() = runTest {
++            stubFindOwnedFile(id = 1L, found = false)
++            val inserted = mockk<Uri>(relaxed = true)
++            every { mockContentResolver.insert(any(), any()) } returns inserted
++            val cause = java.io.IOException("ENOSPC")
++            every { mockContentResolver.openOutputStream(inserted, "wt") } throws cause
++            every { mockContentResolver.delete(inserted, null, null) } throws SecurityException("blocked")
++            val error = assertThrows<McpToolException.ActionFailed> {
++                operations.writeFile("builtin:downloads", "new.txt", "test")
++            }
++            assertTrue(error.message.orEmpty().contains("[STORAGE_FULL]"))
++            assertTrue(error.message.orEmpty().contains("cleanup=failed"))
++            assertEquals(cause, error.cause)
++            assertEquals(1, cause.suppressed.size)
++        }
++
++        @Test
++        fun existingFileFailureDoesNotDeleteExistingRow() = runTest {
++            stubFindOwnedFile(id = 1L, found = true)
++            every { mockContentResolver.openOutputStream(fakeFileUri, "wt") } throws
++                java.io.FileNotFoundException("open failed: ENOENT")
++            val error = assertThrows<McpToolException.ActionFailed> {
++                operations.writeFile("builtin:downloads", "existing.txt", "test")
++            }
++            assertTrue(error.message.orEmpty().contains("[MEDIASTORE_ENTRY_UNAVAILABLE]"))
++            assertTrue(error.message.orEmpty().contains("cleanup=not_attempted_existing_file"))
++            verify(exactly = 0) { mockContentResolver.delete(any(), any(), any()) }
++            verify(exactly = 0) { mockContentResolver.insert(any(), any()) }
++        }
++
++        @Test
++        fun nullInsertReportsInsertFailureWithoutDeletingAnything() = runTest {
++            stubFindOwnedFile(id = 1L, found = false)
++            every { mockContentResolver.insert(any(), any()) } returns null
++            val error = assertThrows<McpToolException.ActionFailed> {
++                operations.writeFile("builtin:downloads", "new.txt", "test")
++            }
++            assertTrue(error.message.orEmpty().contains("[MEDIASTORE_INSERT_FAILED]"))
++            verify(exactly = 0) { mockContentResolver.delete(any(), any(), any()) }
++        }
++
+         @Test
+         fun `writeFile overwrites existing owned file`() =
+             runTest {
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderTest.kt
+index 74b16c5..ee76399 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderTest.kt
+@@ -81,6 +81,23 @@ class StorageLocationProviderTest {
+         provider = StorageLocationProviderImpl(mockContext, mockSettingsRepository, mockPermissionChecker)
+     }
+ 
++    @Test
++    fun readPermissionDefaultsDeniedAndUsesExplicitPerLocationSetting() = runTest {
++        coEvery { mockSettingsRepository.getStoredLocations() } returns listOf(
++            SettingsRepository.StoredLocation("saf", "Test", "/", "", "content://test/tree/root"),
++            SettingsRepository.StoredLocation("allowed", "Test", "/", "", "content://test/tree/other", allowRead = true),
++        )
++        assertFalse(provider.isReadAllowed("builtin:downloads"))
++        assertFalse(provider.isReadAllowed("saf"))
++        assertFalse(provider.isReadAllowed("unknown"))
++        assertTrue(provider.isReadAllowed("allowed"))
++        coEvery { mockSettingsRepository.getBuiltinLocationPermissions() } returns mapOf(
++            "builtin:downloads" to BuiltinPermissions(allowRead = true),
++        )
++        assertTrue(provider.isReadAllowed("builtin:downloads"))
++        assertFalse(provider.isReadAllowed("builtin:pictures"))
++    }
++
+     @AfterEach
+     fun tearDown() {
+         unmockkStatic(android.util.Log::class)

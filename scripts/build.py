@@ -6,6 +6,16 @@ from sdk import install
 ROOT=Path(__file__).resolve().parents[1]
 UPSTREAM="danielealbano/android-remote-control-mcp"
 PACKAGE="com.danielealbano.androidremotecontrolmcp.ko"
+# Local signed releases through 1.13.0.8 used codes through 20012680.
+# Never issue a replacement that cannot update those installations.
+LAST_LOCAL_VERSION_CODE=20012680
+
+def next_version_code(upstream, previous):
+    code=max(int(upstream)+2,int(previous)+1,LAST_LOCAL_VERSION_CODE+1)
+    if not 0 < code <= 2100000000:
+        raise ValueError("Android versionCode outside supported range")
+    return code
+
 def run(args,cwd=None,capture=False):
     return subprocess.run([str(a) for a in args],cwd=cwd,check=True,text=True,
                           stdout=subprocess.PIPE if capture else None).stdout
@@ -37,6 +47,9 @@ def main():
     commit=run(["git","rev-parse","HEAD"],src,True).strip()
     run([sys.executable,ROOT/"patches/apply_patch.py",src])
     run([sys.executable,ROOT/"patches/update_access.py",src])
+    patch=ROOT/"patches/reverse-integration.patch"
+    run(["git","apply","--check","--whitespace=error",patch],src)
+    run(["git","apply","--whitespace=error",patch],src)
     sdk=Path(os.environ["ANDROID_HOME"])
     gradle=src/"app/build.gradle.kts"
     build=gradle.read_text(encoding="utf-8")
@@ -49,7 +62,7 @@ def main():
     identity=re.search(r"package: name='([^']+)' versionCode='(\d+)'",b)
     if not identity or identity[1]!=PACKAGE.removesuffix(".ko"):raise ValueError("Unexpected upstream package")
     previous=int(os.environ.get("PREVIOUS_CODE","20012671"))
-    code=max(int(identity[2])+2,previous+1)
+    code=next_version_code(identity[2],previous)
     run(["git","submodule","update","--init","--depth","1","vendor/ngrok-java"],src)
     vendor=src/"vendor/ngrok-java"
     slf_ver=re.search(r"<slf4j.version>([\d.]+)</slf4j.version>",(vendor/"pom.xml").read_text())[1]
@@ -96,7 +109,7 @@ def main():
         for p in ["assets/geo/location-db.bin"]+[f"lib/{abi}/{lib}" for abi in ("arm64-v8a","x86_64") for lib in ("libcloudflared.so","libngrok_java.so")]:
             if hashlib.sha256(z.read(p)).digest()!=hashlib.sha256(a.read(p)).digest():raise ValueError("Official payload mismatch: "+p)
     # Preserve source provenance without including credentials or build caches.
-    meta={"tag":release_tag,"upstreamTag":source_tag,"sourceCommit":commit,"upstreamSha256":checksum[7:],"versionCode":code,"versionName":version,
+    meta={"tag":release_tag,"upstreamTag":source_tag,"sourceCommit":commit,"upstreamSha256":checksum[7:],"customCommit":run(["git","rev-parse","HEAD"],ROOT,True).strip(),"customPatchSha256":digest(patch),"versionCode":code,"versionName":version,
           "package":PACKAGE,"unsignedSha256":digest(out/"unsigned.apk"),"buildTools":major+".0.0",
           "validation":"source-build, JVM unit tests including live Cloudflare host integration, resource/identity/native/asset checks; no MuMu runtime test; ngrok live test requires its own credentials"}
     (out/"build.json").write_text(json.dumps(meta,indent=2)+"\n")

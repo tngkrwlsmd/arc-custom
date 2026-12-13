@@ -14,6 +14,13 @@ def main():
     import base64
     data=json.loads((ROOT/"out/build.json").read_text())
     tag=data["tag"]
+    if data.get("customCommit")!=os.environ["GITHUB_SHA"]:
+        raise ValueError("Custom source commit mismatch")
+    if data.get("customPatchSha256")!=sha(ROOT/"patches/reverse-integration.patch"):
+        raise ValueError("Custom patch checksum mismatch")
+    if data["versionCode"]<=20012680:
+        raise ValueError("APK cannot update existing local releases")
+
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:\.\d+)?",tag) or tag!=os.environ["RELEASE_TAG"]:raise ValueError("Release tag mismatch")
     if os.environ["GITHUB_REPOSITORY"]!=REPO:raise ValueError("Unexpected repository")
     if run(["gh","api",f"repos/{REPO}","--jq",".visibility"],True).strip()!="private":raise ValueError("Repository visibility changed; publication refused")

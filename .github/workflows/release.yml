@@ -131,6 +131,8 @@ jobs:
           chmod 755 "$RUNNER_TEMP/arc-test-bin/cloudflared"
           "$RUNNER_TEMP/arc-test-bin/cloudflared" --version
           echo "$RUNNER_TEMP/arc-test-bin" >> "$GITHUB_PATH"
+      - name: Verify version code policy
+        run: python3 scripts/test_version.py
       - name: Compile and verify
         env:
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
