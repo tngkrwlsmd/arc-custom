@@ -57,6 +57,7 @@ def main():
     ci_patch=ROOT/"patches/ci-tests.patch"
     run(["git","apply","--check","--whitespace=error",ci_patch],src)
     run(["git","apply","--whitespace=error",ci_patch],src)
+    run([sys.executable,ROOT/"patches/apply_localhost.py",src])
     sdk=Path(os.environ["ANDROID_HOME"])
     gradle=src/"app/build.gradle.kts"
     build=gradle.read_text(encoding="utf-8")
