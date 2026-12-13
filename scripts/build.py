@@ -1,5 +1,6 @@
 """Build ARC FOSS from a verified upstream release on a GitHub-hosted Linux runner."""
 import hashlib, json, os, re, shutil, subprocess, sys, urllib.request, zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from sdk import install
 
@@ -26,7 +27,8 @@ def download(url,dest,sha=None):
     with urllib.request.urlopen(url,timeout=120) as inp,dest.open("wb") as out:shutil.copyfileobj(inp,out)
     if sha and digest(dest)!=sha:raise ValueError("Upstream checksum mismatch")
 def main():
-    release_tag=sys.argv[1]
+    release_tag,mode=sys.argv[1:]
+    if mode not in ("test","build","external"):raise ValueError("Invalid CI stage")
     source_tag=os.environ.get("UPSTREAM_TAG",release_tag)
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:\.\d+)?",release_tag):raise ValueError("Invalid app release tag")
     if not re.fullmatch(r"v\d+\.\d+\.\d+",source_tag):raise ValueError("Invalid upstream stable tag")
@@ -41,15 +43,20 @@ def main():
     asset=matches[0]
     checksum=asset.get("digest","")
     if not re.fullmatch(r"sha256:[a-f0-9]{64}",checksum):raise ValueError("Official digest missing")
+    if checksum[7:]!=os.environ["UPSTREAM_SHA256"]:raise ValueError("Upstream asset changed after check")
     official=work/"official.apk"
     download(asset["browser_download_url"],official,checksum[7:])
     run(["git","clone","--depth","1","--branch",source_tag,f"https://github.com/{UPSTREAM}.git",src])
     commit=run(["git","rev-parse","HEAD"],src,True).strip()
+    if commit!=os.environ["UPSTREAM_COMMIT"]:raise ValueError("Upstream commit changed after check")
     run([sys.executable,ROOT/"patches/apply_patch.py",src])
     run([sys.executable,ROOT/"patches/update_access.py",src])
     patch=ROOT/"patches/reverse-integration.patch"
     run(["git","apply","--check","--whitespace=error",patch],src)
     run(["git","apply","--whitespace=error",patch],src)
+    ci_patch=ROOT/"patches/ci-tests.patch"
+    run(["git","apply","--check","--whitespace=error",ci_patch],src)
+    run(["git","apply","--whitespace=error",ci_patch],src)
     sdk=Path(os.environ["ANDROID_HOME"])
     gradle=src/"app/build.gradle.kts"
     build=gradle.read_text(encoding="utf-8")
@@ -93,11 +100,38 @@ def main():
     anchor="variant.sources.assets?.addGeneratedSourceDirectory(generateLocationDb, GenerateLocationDbTask::outputDir)"
     if build.count(anchor)!=1:raise ValueError("Unknown generated asset configuration")
     gradle.write_text(build.replace(anchor,"// Use the verified official release database."),encoding="utf-8")
-    if not shutil.which("cloudflared"):raise RuntimeError("Host cloudflared required for integration tests")
-    run(["cloudflared","--version"])
     version=release_tag[1:]
-    run(["bash","gradlew",":app:testFossDebugUnitTest",":app:assembleFossRelease","--no-daemon","--max-workers=1","--console=plain","-Pkotlin.incremental=false",
-         "-PVERSION_NAME="+version,"-PVERSION_CODE="+str(code)],src)
+    common=["bash","gradlew","--no-daemon","--build-cache","--max-workers=1","--console=plain",
+            "-Pkotlin.incremental=false","-PVERSION_NAME="+version,"-PVERSION_CODE="+str(code)]
+    provenance={"tag":release_tag,"upstreamTag":source_tag,"sourceCommit":commit,"upstreamSha256":checksum[7:],
+                "customCommit":run(["git","rev-parse","HEAD"],ROOT,True).strip(),
+                "customPatchSha256":digest(patch),"ciPatchSha256":digest(ci_patch),
+                "versionCode":code,"versionName":version,"package":PACKAGE}
+    if mode in ("test","external"):
+        scope="required" if mode=="test" else "external"
+        if mode=="external":
+            if not shutil.which("cloudflared"):raise RuntimeError("Host cloudflared required for live integration")
+            run(["cloudflared","--version"])
+        run(common+[":app:testFossDebugUnitTest","-PARC_TEST_SCOPE="+scope],src)
+        reports=src/"app/build/test-results/testFossDebugUnitTest"
+        report=[ET.parse(p).getroot() for p in reports.glob("TEST-*.xml")]
+        cases=[c for suite in report for c in suite.findall("testcase")]
+        failed=[c for c in cases if c.find("failure") is not None or c.find("error") is not None]
+        skipped=[c for c in cases if c.find("skipped") is not None]
+        live=[c for c in cases if c.get("classname","").endswith(("CloudflareTunnelIntegrationTest","NgrokTunnelIntegrationTest"))]
+        if not cases or failed:raise ValueError("Test results absent or failed")
+        if mode=="test" and live:raise ValueError("External tests leaked into required tests")
+        if mode=="test" and (skipped or not any(c.get("classname","").endswith("CloudflareTunnelProviderTest") for c in cases)):
+            raise ValueError("Required test coverage incomplete")
+        if mode=="external" and (len(live)!=len(cases) or not any(c.get("classname","").endswith("CloudflareTunnelIntegrationTest") and c.find("skipped") is None for c in live)):
+            raise ValueError("Live Cloudflare test not executed")
+        out=ROOT/"out"
+        out.mkdir(exist_ok=False)
+        receipt={**provenance,"scope":scope,"tests":len(cases),"passed":len(cases)-len(skipped),"skipped":len(skipped),"failures":0}
+        (out/"test.json").write_text(json.dumps(receipt,indent=2)+"\n")
+        print("Test receipt",json.dumps(receipt))
+        return
+    run(common+[":app:assembleFossRelease"],src)
     apk=src/"app/build/outputs/apk/foss/release/app-foss-release-unsigned.apk"
     out=ROOT/"out"
     out.mkdir(exist_ok=False)
@@ -109,9 +143,8 @@ def main():
         for p in ["assets/geo/location-db.bin"]+[f"lib/{abi}/{lib}" for abi in ("arm64-v8a","x86_64") for lib in ("libcloudflared.so","libngrok_java.so")]:
             if hashlib.sha256(z.read(p)).digest()!=hashlib.sha256(a.read(p)).digest():raise ValueError("Official payload mismatch: "+p)
     # Preserve source provenance without including credentials or build caches.
-    meta={"tag":release_tag,"upstreamTag":source_tag,"sourceCommit":commit,"upstreamSha256":checksum[7:],"customCommit":run(["git","rev-parse","HEAD"],ROOT,True).strip(),"customPatchSha256":digest(patch),"versionCode":code,"versionName":version,
-          "package":PACKAGE,"unsignedSha256":digest(out/"unsigned.apk"),"buildTools":major+".0.0",
-          "validation":"source-build, JVM unit tests including live Cloudflare host integration, resource/identity/native/asset checks; no MuMu runtime test; ngrok live test requires its own credentials"}
+    meta={**provenance,"unsignedSha256":digest(out/"unsigned.apk"),"buildTools":major+".0.0",
+          "validation":"source-build, resource/identity/native/asset checks; independent required JVM test receipt verified at publication; no MuMu runtime test"}
     (out/"build.json").write_text(json.dumps(meta,indent=2)+"\n")
     print("Unsigned APK verified",release_tag,"from upstream",source_tag,code)
 if __name__=="__main__":main()

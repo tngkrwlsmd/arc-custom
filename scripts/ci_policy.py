@@ -1,0 +1,81 @@
+"""Pin upstream inputs and require live checks if tunnel code or upstream changes."""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UPSTREAM = "danielealbano/android-remote-control-mcp"
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT, text=True, encoding="utf8").strip()
+
+def prior_file(ref, path):
+    result = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT,
+                            capture_output=True, text=True, encoding="utf8")
+    if result.returncode == 0:
+        return result.stdout
+    # A missing path in an existing previous release is expected for new patches.
+    paths = git("ls-tree", "-r", "--name-only", ref).splitlines()
+    if path not in paths:
+        return ""
+    raise RuntimeError(f"Cannot read previous release path: {path}")
+
+def tunnel_sections(patch):
+    sections = re.split(r"(?=^diff --git )", patch, flags=re.M)
+    result = []
+    for section in sections:
+        header = section.splitlines()[0] if section else ""
+        path = header.partition(" b/")[2]
+        if "/src/main/" in path and re.search(r"services/tunnel/|Tunnel|ServerConfig|Cloudflared|Ngrok", path, re.I):
+            result.append(section.strip())
+    return result
+
+def tunnel_changed(previous):
+    for path in ("patches/apply_patch.py", "patches/update_access.py"):
+        if prior_file(previous, path).rstrip() != (ROOT/path).read_text(encoding="utf8").rstrip():
+            return True
+    for path in ("patches/reverse-integration.patch", "patches/ci-tests.patch"):
+        if tunnel_sections(prior_file(previous, path)) != tunnel_sections((ROOT/path).read_text(encoding="utf8")):
+            return True
+    return False
+
+def requires_live(previous, tag, commit, digest):
+    if not previous:
+        return True
+    if (previous.get("upstreamTag"), previous.get("sourceCommit"), previous.get("upstreamSha256")) != (tag, commit, digest):
+        return True
+    old_tag = previous.get("tag", "")
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(?:\.\d+)?", old_tag):
+        return True
+    git("rev-parse", "--verify", f"refs/tags/{old_tag}^{{commit}}")
+    return tunnel_changed(f"refs/tags/{old_tag}")
+
+def main():
+    tag = sys.argv[1]
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise ValueError("Invalid upstream tag")
+    refs = git("ls-remote", f"https://github.com/{UPSTREAM}.git", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+    commits = dict((ref, sha) for sha, ref in (line.split() for line in refs.splitlines()))
+    commit = commits.get(f"refs/tags/{tag}^{{}}", commits.get(f"refs/tags/{tag}"))
+    if not commit or not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("Cannot pin upstream source")
+    data = json.loads(subprocess.check_output(["gh", "api", f"repos/{UPSTREAM}/releases/tags/{tag}"]))
+    assets = [a for a in data["assets"] if a["name"] == f"android-remote-control-mcp-{tag}-foss-release.apk"]
+    if data["tag_name"] != tag or data["draft"] or data["prerelease"] or len(assets) != 1:
+        raise ValueError("Invalid upstream release")
+    digest = assets[0].get("digest","")
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise ValueError("Missing verified upstream digest")
+    digest = digest[7:]
+    previous_path = Path(os.environ["RUNNER_TEMP"])/"arc-previous/release.json"
+    previous = json.loads(previous_path.read_text(encoding="utf8")) if previous_path.exists() else None
+    required = requires_live(previous, tag, commit, digest)
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
+        out.write(f"source_commit={commit}\nupstream_sha256={digest}\nrequire_live={str(required).lower()}\n")
+    print("Pinned", tag, commit, digest, "require live:", required)
+
+if __name__ == "__main__":
+    main()

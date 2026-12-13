@@ -14,6 +14,10 @@ on:
         description: Existing official stable source tag, for example v1.13.0
         type: string
         required: false
+      network_only:
+        description: Run live external tunnel tests only; never publish
+        type: boolean
+        default: false
       recover_draft:
         description: Verify and publish an existing complete signed draft without rebuilding
         type: boolean
@@ -23,7 +27,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: arc-ko-release
+  group: ${{ inputs.network_only && 'arc-ko-network' || 'arc-ko-release' }}
   cancel-in-progress: false
 jobs:
   check:
@@ -38,12 +42,21 @@ jobs:
       needed: ${{ steps.latest.outputs.needed }}
       previous: ${{ steps.latest.outputs.previous }}
       draft_id: ${{ steps.latest.outputs.draft_id }}
+      network_only: ${{ steps.latest.outputs.network_only }}
+      require_live: ${{ steps.policy.outputs.require_live }}
+      source_commit: ${{ steps.policy.outputs.source_commit }}
+      upstream_sha256: ${{ steps.policy.outputs.upstream_sha256 }}
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - name: Check official stable release
         id: latest
         env:
           GH_TOKEN: ${{ github.token }}
           RECOVER_DRAFT: ${{ inputs.recover_draft }}
+          NETWORK_ONLY: ${{ inputs.network_only }}
           PATCH_RELEASE: ${{ inputs.patch_release }}
           CUSTOM_RELEASE_TAG: ${{ inputs.release_tag }}
           CUSTOM_UPSTREAM_TAG: ${{ inputs.upstream_tag }}
@@ -51,6 +64,18 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = tngkrwlsmd/arc-custom
+          if [[ "$NETWORK_ONLY" == true ]]; then
+            [[ "$PATCH_RELEASE" != true && "$RECOVER_DRAFT" != true ]]
+            tag=$(gh api repos/danielealbano/android-remote-control-mcp/releases/latest --jq .tag_name)
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "source_tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "previous=20012680" >> "$GITHUB_OUTPUT"
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "network_only=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "network_only=false" >> "$GITHUB_OUTPUT"
           if [[ "$PATCH_RELEASE" == true ]]; then
             tag="$CUSTOM_RELEASE_TAG"
             source_tag="$CUSTOM_UPSTREAM_TAG"
@@ -108,6 +133,58 @@ jobs:
           fi
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo needed=true >> "$GITHUB_OUTPUT"
+      - name: Pin upstream and decide whether live checks gate publication
+        id: policy
+        if: steps.latest.outputs.needed == 'true' || steps.latest.outputs.network_only == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.latest.outputs.source_tag }}
+        run: python3 scripts/ci_policy.py "$UPSTREAM_TAG"
+  test:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          cache-read-only: false
+      - name: Verify release policy
+        run: |
+          python3 scripts/test_version.py
+          python3 scripts/test_ci_policy.py
+      - name: Run required JVM regression tests
+        env:
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+          PREVIOUS_CODE: ${{ needs.check.outputs.previous }}
+          UPSTREAM_TAG: ${{ needs.check.outputs.source_tag }}
+          UPSTREAM_COMMIT: ${{ needs.check.outputs.source_commit }}
+          UPSTREAM_SHA256: ${{ needs.check.outputs.upstream_sha256 }}
+        run: python3 scripts/build.py "$RELEASE_TAG" test
+      - name: Preserve required test reports
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: arc-required-reports
+          path: ${{ runner.temp }}/arc-build/source/app/build/test-results/testFossDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: arc-tests
+          path: out/test.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+          compression-level: 6
   build:
     needs: check
     if: needs.check.outputs.needed == 'true'
@@ -121,6 +198,41 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          cache-read-only: false
+      - name: Assemble and verify unsigned APK
+        env:
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+          PREVIOUS_CODE: ${{ needs.check.outputs.previous }}
+          UPSTREAM_TAG: ${{ needs.check.outputs.source_tag }}
+          UPSTREAM_COMMIT: ${{ needs.check.outputs.source_commit }}
+          UPSTREAM_SHA256: ${{ needs.check.outputs.upstream_sha256 }}
+        run: python3 scripts/build.py "$RELEASE_TAG" build
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: arc-unsigned
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+          compression-level: 0
+  external:
+    needs: check
+    if: needs.check.outputs.network_only == 'true' || (needs.check.outputs.needed == 'true' && needs.check.outputs.require_live == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          cache-read-only: false
       - name: Install verified host cloudflared for integration tests
         shell: bash
         run: |
@@ -131,31 +243,39 @@ jobs:
           chmod 755 "$RUNNER_TEMP/arc-test-bin/cloudflared"
           "$RUNNER_TEMP/arc-test-bin/cloudflared" --version
           echo "$RUNNER_TEMP/arc-test-bin" >> "$GITHUB_PATH"
-      - name: Verify version code policy
-        run: python3 scripts/test_version.py
-      - name: Compile and verify
+      - name: Run live tunnel integration
         env:
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
           PREVIOUS_CODE: ${{ needs.check.outputs.previous }}
           UPSTREAM_TAG: ${{ needs.check.outputs.source_tag }}
-        run: python3 scripts/build.py "$RELEASE_TAG"
-      - name: Preserve failed JVM test results
-        if: failure()
+          UPSTREAM_COMMIT: ${{ needs.check.outputs.source_commit }}
+          UPSTREAM_SHA256: ${{ needs.check.outputs.upstream_sha256 }}
+        run: python3 scripts/build.py "$RELEASE_TAG" external
+      - name: Preserve external test reports
+        if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: arc-failed-tests
+          name: arc-external-reports
           path: ${{ runner.temp }}/arc-build/source/app/build/test-results/testFossDebugUnitTest/
           if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 14
+          overwrite: true
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: arc-unsigned
-          path: out/
+          name: arc-live
+          path: out/test.json
           if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
+          retention-days: 14
+          overwrite: true
+          compression-level: 6
   publish:
-    needs: [check, build]
+    needs: [check, test, build, external]
+    if: >-
+      ${{ !cancelled() && needs.check.result == 'success'
+      && needs.check.outputs.needed == 'true'
+      && needs.test.result == 'success' && needs.build.result == 'success'
+      && ((needs.check.outputs.require_live == 'false' && needs.external.result == 'skipped')
+      || (needs.check.outputs.require_live == 'true' && needs.external.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -172,10 +292,20 @@ jobs:
         with:
           name: arc-unsigned
           path: out
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: arc-tests
+          path: verified-tests
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.check.outputs.require_live == 'true'
+        with:
+          name: arc-live
+          path: verified-live
       - name: Sign and publish to private Releases
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
+          REQUIRE_LIVE: ${{ needs.check.outputs.require_live }}
           ARC_KEYSTORE_B64: ${{ secrets.ARC_KEYSTORE_B64 }}
           ARC_KEY_PASS: ${{ secrets.ARC_KEY_PASS }}
         run: python3 scripts/publish.py

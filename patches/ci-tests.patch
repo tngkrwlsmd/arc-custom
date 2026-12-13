@@ -1,0 +1,141 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index aeed3b4..fec4a2a 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -502,7 +502,20 @@ androidComponents {
+ }
+ 
+ tasks.withType<Test> {
+-    useJUnitPlatform()
++    val arcTestScope = providers.gradleProperty("ARC_TEST_SCOPE").orElse("all").get()
++    require(arcTestScope in listOf("all", "required", "external"))
++    useJUnitPlatform {
++        when (arcTestScope) {
++            "required" -> excludeTags("external-network")
++            "external" -> includeTags("external-network")
++            else -> Unit
++        }
++    }
++    inputs.property("arcTestScope", arcTestScope)
++    if (arcTestScope != "all") {
++        outputs.upToDateWhen { false }
++        outputs.doNotCacheIf("CI requires fresh test execution") { true }
++    }
+     // AboutLegalNoticesTest reads these files; declare them so a change re-runs the tests instead of being served
+     // FROM-CACHE / UP-TO-DATE. RELATIVE path sensitivity keeps the cache key independent of the checkout location.
+     inputs
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/CloudflareTunnelIntegrationTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/CloudflareTunnelIntegrationTest.kt
+index a838983..2b89768 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/CloudflareTunnelIntegrationTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/CloudflareTunnelIntegrationTest.kt
+@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Assertions.fail
+ import org.junit.jupiter.api.BeforeAll
+ import org.junit.jupiter.api.BeforeEach
+ import org.junit.jupiter.api.DisplayName
++import org.junit.jupiter.api.Tag
+ import org.junit.jupiter.api.Test
+ import org.junit.jupiter.api.Timeout
+ import java.io.PrintWriter
+@@ -38,6 +39,7 @@ import java.util.concurrent.TimeUnit
+  * creates a tunnel to it, and verifies the tunnel URL returns the expected
+  * response.
+  */
++@Tag("external-network")
+ @DisplayName("CloudflareTunnelIntegrationTest")
+ @Timeout(value = TUNNEL_TEST_TIMEOUT_SECONDS, unit = TimeUnit.SECONDS)
+ class CloudflareTunnelIntegrationTest {
+@@ -110,10 +112,10 @@ class CloudflareTunnelIntegrationTest {
+             // Wait for the tunnel to report Connected status
+             val connectedStatus =
+                 withTimeout(TUNNEL_CONNECT_TIMEOUT_MS) {
+-                    provider.status.first { it is TunnelStatus.Connected }
++                    provider.status.first { it is TunnelStatus.Connected || it is TunnelStatus.Error }
+                 }
+ 
+-            assertTrue(connectedStatus is TunnelStatus.Connected)
++            assertTrue(connectedStatus is TunnelStatus.Connected, "Tunnel startup failed: $connectedStatus")
+             val connected = connectedStatus as TunnelStatus.Connected
+             val tunnelUrl = connected.endpoints.single().url
+             assertTrue(tunnelUrl.startsWith("https://"))
+@@ -222,7 +224,10 @@ class CloudflareTunnelIntegrationTest {
+         @BeforeAll
+         fun mockAndroidLog() {
+             mockkStatic(Log::class)
+-            every { Log.d(any(), any()) } returns 0
++            every { Log.d(any(), any()) } answers {
++                println(secondArg<String>().replace(Regex("https://[-a-zA-Z0-9]+\\.trycloudflare\\.com"), "<quick-tunnel-url>"))
++                0
++            }
+             every { Log.i(any(), any()) } returns 0
+             every { Log.w(any(), any<String>()) } returns 0
+             every { Log.w(any(), any<String>(), any()) } returns 0
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/NgrokTunnelIntegrationTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/NgrokTunnelIntegrationTest.kt
+index 467c8d3..42f7c02 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/NgrokTunnelIntegrationTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/NgrokTunnelIntegrationTest.kt
+@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
+ import org.junit.jupiter.api.BeforeAll
+ import org.junit.jupiter.api.BeforeEach
+ import org.junit.jupiter.api.DisplayName
++import org.junit.jupiter.api.Tag
+ import org.junit.jupiter.api.Test
+ import org.junit.jupiter.api.Timeout
+ import java.io.PrintWriter
+@@ -43,6 +44,7 @@ import java.util.concurrent.TimeUnit
+  * creates an ngrok tunnel to it, and verifies the tunnel URL returns the expected
+  * response.
+  */
++@Tag("external-network")
+ @DisplayName("NgrokTunnelIntegrationTest")
+ @Timeout(value = NGROK_TUNNEL_TEST_TIMEOUT_SECONDS, unit = TimeUnit.SECONDS)
+ class NgrokTunnelIntegrationTest {
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProviderTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProviderTest.kt
+index db6be8f..1218dc6 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProviderTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProviderTest.kt
+@@ -173,6 +173,45 @@ class CloudflareTunnelProviderTest {
+             }
+     }
+ 
++    @Test
++    fun `free mode recognizes a quick tunnel URL without external network`() =
++        runBlocking {
++            every { mockBinaryResolver.resolve() } returns
++                fakeBinaryEmitting("Quick Tunnel: https://fixture-arc.trycloudflare.com")
++            val provider = createProvider()
++            try {
++                provider.start(8080, ServerConfig())
++                val status = provider.awaitStatus { it is TunnelStatus.Connected }
++                assertEquals(
++                    listOf(TunnelEndpoint("https://fixture-arc.trycloudflare.com", valid = true)),
++                    (status as TunnelStatus.Connected).endpoints,
++                )
++            } finally {
++                provider.stop()
++            }
++        }
++
++    @Test
++    fun `free mode reports a failed process instead of connecting`() =
++        runBlocking {
++            val script = File.createTempFile("failed-cloudflared", ".sh")
++            try {
++                script.writeText("#!/bin/sh\nexit 7\n")
++                script.setExecutable(true)
++                every { mockBinaryResolver.resolve() } returns script.absolutePath
++                val provider = createProvider()
++                try {
++                    provider.start(8080, ServerConfig())
++                    val status = provider.awaitStatus { it is TunnelStatus.Error }
++                    assertTrue((status as TunnelStatus.Error).message.contains("code 7"))
++                } finally {
++                    provider.stop()
++                }
++            } finally {
++                script.delete()
++            }
++        }
++
+     // --- Token-mode fixtures (real captured shapes) ---
+ 
+     private val configLineValid =
