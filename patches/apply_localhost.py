@@ -185,6 +185,138 @@ replace(p, '''        @Test
 
         @Test
         fun `explicit localhost request remains supported`()''')
+# Keep legacy provider settings for recovery, but never activate their listeners.
+p = main / "data/repository/SettingsRepositoryImpl.kt"
+replace(p, '        tunnelEnabled = prefs[TUNNEL_ENABLED_KEY] ?: false,', '        tunnelEnabled = false,')
+replace(p, '                prefs.remove(SPECIFIC_BIND_ADDRESS_KEY)', '''                prefs.remove(SPECIFIC_BIND_ADDRESS_KEY)
+                prefs[TUNNEL_ENABLED_KEY] = false''')
+replace(p, '''                prefs[TUNNEL_ENABLED_KEY] = enabled
+                logToggle("tunnel_enabled", old, enabled, "Remote access tunnel")''', '''                prefs[TUNNEL_ENABLED_KEY] = false
+                logToggle("tunnel_enabled", old, false, "Remote access tunnel")''')
+
+p = main / "services/mcp/McpServerService.kt"
+replace(p, '''                    specificBindAddress = "",
+                )''', '''                    specificBindAddress = "",
+                    tunnelEnabled = false,
+                )''')
+
+p = main / "services/mcp/AdbConfigHandler.kt"
+replace(p, '''        settingsRepository.updateTunnelEnabled(value)
+        Log.i(TAG, "Tunnel enabled updated to $value")''', '''        settingsRepository.updateTunnelEnabled(false)
+        if (value) Log.w(TAG, "Ignoring legacy tunnel enable request; use ARC Relay")
+        else Log.i(TAG, "Legacy tunnel remains disabled")''')
+
+p = main / "ui/screens/settings/SettingsIndexScreen.kt"
+replace(p, '''        SettingsEntry(
+            icon = Icons.Default.Cloud,
+            title = stringResource(R.string.settings_tunnel_title),
+            subtitle = stringResource(R.string.settings_tunnel_subtitle),
+            onClick = { onNavigate(SettingsRoute.Tunnel.route) },
+        )
+''', '')
+replace(p, 'import androidx.compose.material.icons.filled.Cloud\n', '')
+
+p = main / "ui/screens/SettingsScreen.kt"
+# Keep a safe destination for restored back stacks from an older version.
+replace(p, '''            TunnelSettingsScreen(
+                onBack = { navController.popBackStack() },
+                viewModel = viewModel,
+                arcViewModel = arcTunnelViewModel,
+            )''', '''            GeneralSettingsScreen(onBack = { navController.popBackStack() }, viewModel = viewModel)''')
+replace(p, 'import com.danielealbano.androidremotecontrolmcp.ui.screens.settings.TunnelSettingsScreen\n', '')
+replace(p, '    arcTunnelViewModel: ArcTunnelViewModel = hiltViewModel(),\n', '')
+replace(p, 'import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.ArcTunnelViewModel\n', '')
+
+p = main / "ui/screens/ServerScreen.kt"
+cut(p, '            ArcTunnelServiceProblemCard(tunnelServiceProblem)', '            if (!privacyConfig.enabled')
+cut(p, '@Composable\nprivate fun NetworkAccessSuggestionCard(', '@Composable\nprivate fun PendingApprovalsCard(')
+for line in (
+    '    onNavigateToTunnelSettings: () -> Unit,\n',
+    '    arcTunnelViewModel: ArcTunnelViewModel = hiltViewModel(),\n',
+    '    arcTunnelRenewalViewModel: ArcTunnelRenewalViewModel = hiltViewModel(),\n',
+    '    val ctAlert by arcTunnelViewModel.ctAlert.collectAsStateWithLifecycle()\n',
+    '    val tunnelServiceProblem by arcTunnelViewModel.serviceProblem.collectAsStateWithLifecycle()\n',
+    '    val renewal by arcTunnelRenewalViewModel.renewal.collectAsStateWithLifecycle()\n',
+    '    val reverseRegistered by com.danielealbano.androidremotecontrolmcp.services.mcp.BrcReverseConnection.registered.collectAsStateWithLifecycle()\n',
+    '                mcpBusy = renewal.inProgress,\n',
+    '                renewal = renewal,\n',
+    '                onCancelRenewal = { viewModel.stopServer(context) },\n',
+    '                onRetryRenewal = arcTunnelRenewalViewModel::retry,\n',
+    'import com.danielealbano.androidremotecontrolmcp.data.model.BindingAddress\n',
+    'import com.danielealbano.androidremotecontrolmcp.data.model.TunnelProviderType\n',
+    'import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelCtAlert\n',
+    'import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelServiceProblem\n',
+    'import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelStatusPage\n',
+    'import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.ArcTunnelViewModel\n',
+    'import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.ArcTunnelRenewalViewModel\n',
+):
+    replace(p, line, '')
+for imp in ('android.net.Uri', 'androidx.compose.material.icons.filled.Info'):
+    if read(p).count(imp.rsplit('.', 1)[-1]) == 1:
+        replace(p, f'import {imp}\n', '')
+
+p = main / "ui/screens/ServerTabScreen.kt"
+for line in (
+    '    onNavigateToTunnelSettings: () -> Unit,\n',
+    '    arcTunnelViewModel: ArcTunnelViewModel = hiltViewModel(),\n',
+    '                onNavigateToTunnelSettings = onNavigateToTunnelSettings,\n',
+    '                arcTunnelViewModel = arcTunnelViewModel,\n',
+    'import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.ArcTunnelViewModel\n',
+):
+    replace(p, line, '')
+
+p = main / "ui/screens/MainScreen.kt"
+text = read(p)
+callback = '''                    onNavigateToTunnelSettings = {
+                        pendingSettingsRoute = SettingsRoute.Tunnel.route
+                        selectedTabRoute = TopLevelRoute.Settings.route
+                    },
+'''
+assert text.count(callback) == 2
+text = text.replace(callback, '')
+callback = '                    arcTunnelViewModel = arcTunnelViewModel,\n'
+assert text.count(callback) == 3
+changes[p] = text.replace(callback, '')
+replace(p, '''    ArcTunnelRenewalDialog(
+        visible = renewalModalVisible,
+        cancelEnabled = renewal != ArcTunnelRenewalState.Installing,
+        onHide = arcTunnelRenewalViewModel::hideModal,
+        onCancel = { viewModel.stopServer(context) },
+    )
+''', '')
+for line in (
+    '    arcTunnelViewModel: ArcTunnelViewModel = hiltViewModel(),\n',
+    '    arcTunnelRenewalViewModel: ArcTunnelRenewalViewModel = hiltViewModel(),\n',
+    '    val renewal by arcTunnelRenewalViewModel.renewal.collectAsStateWithLifecycle()\n',
+    '    val renewalModalVisible by arcTunnelRenewalViewModel.modalVisible.collectAsStateWithLifecycle()\n',
+    'import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.ArcTunnelViewModel\n',
+    'import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.ArcTunnelRenewalViewModel\n',
+):
+    replace(p, line, '')
+for line in read(p).splitlines(keepends=True):
+    if line.startswith('import ') and line.strip().rsplit('.', 1)[-1] in ('ArcTunnelRenewalDialog', 'ArcTunnelRenewalState'):
+        replace(p, line, '')
+
+p = test / "data/repository/SettingsRepositoryImplTest.kt"
+replace(p, 'fun `enables tunnel`()', 'fun `legacy tunnel cannot be enabled`()')
+replace(p, 'assertTrue(config.tunnelEnabled)', 'assertFalse(config.tunnelEnabled)')
+replace(p, '''        @Test
+        fun `disables tunnel`()''', '''        @Test
+        fun `saved legacy tunnel is disabled on migration`() =
+            testScope.runTest {
+                dataStore.edit { it[booleanPreferencesKey("tunnel_enabled")] = true }
+                assertFalse(repository.getServerConfig().tunnelEnabled)
+                assertFalse(repository.getServerConfig().tunnelEnabled)
+            }
+
+        @Test
+        fun `disables tunnel`()''')
+p = test / "services/mcp/AdbConfigHandlerTest.kt"
+text = read(p)
+assert text.count('settingsRepository.updateTunnelEnabled(true)') == 3
+changes[p] = text.replace('settingsRepository.updateTunnelEnabled(true)', 'settingsRepository.updateTunnelEnabled(false)')
+replace(p, '@DisplayName("tunnel_enabled is applied")', '@DisplayName("legacy tunnel enable request is rejected")')
+
 old_ui_test = test / "ui/screens/settings/GeneralSettingsScreenTest.kt"
 if "bindingNeedsExposureWarning" not in old_ui_test.read_text(encoding="utf-8"):
     raise ValueError("Unexpected removed UI test")
