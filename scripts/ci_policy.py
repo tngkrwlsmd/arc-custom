@@ -37,6 +37,12 @@ def tunnel_changed(previous):
     for path in ("patches/apply_patch.py", "patches/update_access.py"):
         if prior_file(previous, path).rstrip() != (ROOT/path).read_text(encoding="utf8").rstrip():
             return True
+    # The former loopback policy changed both direct binding and tunnel activation.
+    # Removing or editing it changes the effective external connection policy.
+    policy = ROOT / "patches/apply_localhost.py"
+    current = policy.read_text(encoding="utf8") if policy.is_file() else ""
+    if prior_file(previous, "patches/apply_localhost.py").rstrip() != current.rstrip():
+        return True
     for path in ("patches/reverse-integration.patch", "patches/ci-tests.patch"):
         if tunnel_sections(prior_file(previous, path)) != tunnel_sections((ROOT/path).read_text(encoding="utf8")):
             return True

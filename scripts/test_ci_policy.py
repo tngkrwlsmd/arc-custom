@@ -1,7 +1,9 @@
 """Test the release gate and receipt matching without network access."""
 import unittest
 from unittest.mock import patch
-from ci_policy import requires_live, tunnel_sections
+from ci_policy import requires_live, tunnel_sections, tunnel_changed
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 class PolicyTest(unittest.TestCase):
     previous = {"tag":"v1.13.0.2","upstreamTag":"v1.13.0","sourceCommit":"a"*40,"upstreamSha256":"b"*64}
@@ -18,6 +20,16 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(requires_live(self.previous,"v1.13.0","a"*40,"b"*64))
         changed.return_value=True
         self.assertTrue(requires_live(self.previous,"v1.13.0","a"*40,"b"*64))
+    def test_removing_loopback_policy_requires_live(self):
+        with TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/"patches").mkdir()
+            for name in ("apply_patch.py", "update_access.py", "reverse-integration.patch", "ci-tests.patch"):
+                (root/"patches"/name).write_text("", encoding="utf8")
+            with patch("ci_policy.ROOT", root), patch("ci_policy.prior_file", side_effect=lambda ref, path: "force loopback" if path.endswith("apply_localhost.py") else ""):
+                self.assertTrue(tunnel_changed("previous"))
+            with patch("ci_policy.ROOT", root), patch("ci_policy.prior_file", return_value=""):
+                self.assertFalse(tunnel_changed("previous"))
     def test_only_production_tunnel_patch_sections_gate(self):
         text="diff --git a/app/src/main/foo/CloudflareTunnelProvider.kt b/app/src/main/foo/CloudflareTunnelProvider.kt\n+change\n"
         text+="diff --git a/app/src/test/CloudflareTunnelIntegrationTest.kt b/app/src/test/CloudflareTunnelIntegrationTest.kt\n+test\n"

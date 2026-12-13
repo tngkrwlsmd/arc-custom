@@ -1385,7 +1385,7 @@ index 0000000..f43c8fb
 +        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
 +            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
 +                verticalAlignment = Alignment.CenterVertically) {
-+                Text("ARC 원격 연결", style = MaterialTheme.typography.titleMedium,
++                Text("ARC Relay 연결 (선택)", style = MaterialTheme.typography.titleMedium,
 +                    modifier = Modifier.weight(1f))
 +                Text(if (registered) if (status == "온라인") "온라인" else "등록됨" else "미등록",
 +                    style = MaterialTheme.typography.labelMedium,
