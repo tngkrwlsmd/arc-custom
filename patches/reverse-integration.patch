@@ -2047,6 +2047,18 @@ index 2b35d8b..c58a1c5 100644
                  // Verify both permission combinations are present (write=true/delete=false AND write=false/delete=true)
                  assertTrue(text.contains("\"allow_write\":true"))
                  assertTrue(text.contains("\"allow_write\":false"))
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/DownloadFromUrlHandlerTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/DownloadFromUrlHandlerTest.kt
+index e904638..c0656d9 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/DownloadFromUrlHandlerTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/DownloadFromUrlHandlerTest.kt
+@@ -42,6 +42,6 @@ class DownloadFromUrlHandlerTest {
+ 
+             val e = assertThrows<McpToolException.ActionFailed> { handler.execute(arguments) }
+ 
+-            assertEquals("Failed to download file: reset", e.message)
++            assertEquals("[STORAGE_IO_ERROR] download_from_url; stage=storage_access. reset", e.message)
+         }
+ }
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt
 new file mode 100644
 index 0000000..afdadf3

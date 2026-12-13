@@ -139,6 +139,14 @@ jobs:
           PREVIOUS_CODE: ${{ needs.check.outputs.previous }}
           UPSTREAM_TAG: ${{ needs.check.outputs.source_tag }}
         run: python3 scripts/build.py "$RELEASE_TAG"
+      - name: Preserve failed JVM test results
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: arc-failed-tests
+          path: ${{ runner.temp }}/arc-build/source/app/build/test-results/testFossDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 3
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: arc-unsigned
