@@ -2,6 +2,7 @@
 import unittest
 from unittest.mock import patch
 from ci_policy import requires_live, tunnel_sections, tunnel_changed
+from finish_release import require_public, REPO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -40,6 +41,27 @@ class PolicyTest(unittest.TestCase):
             path = "app/src/main/kotlin/" + name + ".kt"
             text = f"diff --git a/{path} b/{path}\n+change\n"
             self.assertEqual(len(tunnel_sections(text)), 1)
+
+class PublicReleasePolicyTest(unittest.TestCase):
+    @patch("finish_release.api")
+    def test_explicit_public_repository_allowed(self, api):
+        api.return_value={"full_name":REPO,"visibility":"public","private":False}
+        require_public({})
+        api.assert_called_once_with(f"repos/{REPO}",{})
+
+    @patch("finish_release.api")
+    def test_unexpected_visibility_or_identity_denied(self, api):
+        for record in (
+            {"full_name":REPO,"visibility":"private","private":True},
+            {"full_name":REPO,"visibility":"internal","private":True},
+            {"full_name":"other/repo","visibility":"public","private":False},
+            {"full_name":REPO,"visibility":"public","private":True},
+            {},
+        ):
+            with self.subTest(record=record):
+                api.return_value=record
+                with self.assertRaises(RuntimeError):
+                    require_public({})
 
 if __name__=="__main__":
     unittest.main()

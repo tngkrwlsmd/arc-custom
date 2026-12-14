@@ -1,8 +1,9 @@
-"""Verify, sign, and publish one private release. Signing credentials are never printed."""
+"""Verify, sign, and publish one public release. Signing credentials are never printed."""
 import hashlib,json,os,re,shutil,subprocess,tempfile
 from pathlib import Path
 from sdk import install
 from live_policy import verify_live
+from finish_release import require_public
 ROOT=Path(__file__).resolve().parents[1]
 EXPECTED="e503c0e6f78cab80a1e0e88a09cf54c2ff25903a7ebe94070bebc94dd9513b87"
 REPO="tngkrwlsmd/arc-custom"
@@ -48,7 +49,8 @@ def main():
 
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:\.\d+)?",tag) or tag!=os.environ["RELEASE_TAG"]:raise ValueError("Release tag mismatch")
     if os.environ["GITHUB_REPOSITORY"]!=REPO:raise ValueError("Unexpected repository")
-    if run(["gh","api",f"repos/{REPO}","--jq",".visibility"],True).strip()!="private":raise ValueError("Repository visibility changed; publication refused")
+    safe_env={k:v for k,v in os.environ.items() if k not in ("ARC_KEYSTORE_B64","ARC_KEY_PASS")}
+    require_public(safe_env)
     unsigned=ROOT/"out/unsigned.apk"
     if sha(unsigned)!=data["unsignedSha256"]:raise ValueError("Artifact hash mismatch")
     bt=data["buildTools"]
@@ -83,6 +85,7 @@ def main():
     notes=f"Upstream {data.get('upstreamTag',tag)} ({data['sourceCommit']}). Korean resources and MuMu display patch. Signed with the existing KO certificate. Required JVM tests, APK identity and integrity checks passed. Live tunnel test policy and results are recorded in release.json. MuMu and physical-phone runtime tests are not performed by CI. Source and patch scripts: https://github.com/{REPO}/tree/{os.environ['GITHUB_SHA']} ."
     if data["liveTests"].get("status")=="external_unavailable":
         notes += "\n\nLive Cloudflare Quick Tunnel was NOT verified: external HTTP 429 provisioning limit. Required tests passed; no claim of successful external connectivity."
+    require_public(env)
     run(["gh","release","create",tag,"--repo",REPO,"--draft","--target",os.environ["GITHUB_SHA"],"--title",f"ARC KO {tag}","--notes",notes],env=env)
     run(["gh","release","upload",tag,final,metadata,sha_file,"--repo",REPO],env=env)
     raw=run(["gh","release","view",tag,"--repo",REPO,"--json","assets,isDraft"],True,env)
