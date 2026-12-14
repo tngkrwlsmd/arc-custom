@@ -1,0 +1,709 @@
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/McpIntegrationTestHelper.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/McpIntegrationTestHelper.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/McpIntegrationTestHelper.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/McpIntegrationTestHelper.kt
+@@ -2,7 +2,11 @@
+ 
+ import android.view.accessibility.AccessibilityNodeInfo
+ import android.view.accessibility.AccessibilityWindowInfo
++import androidx.datastore.core.okio.OkioStorage
+ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
++import androidx.datastore.preferences.core.PreferencesSerializer
++import okio.FileSystem
++import okio.Path.Companion.toOkioPath
+ import com.danielealbano.androidremotecontrolmcp.data.model.PrivacyModeConfig
+ import com.danielealbano.androidremotecontrolmcp.data.model.ServerConfig
+ import com.danielealbano.androidremotecontrolmcp.data.model.ServerLogEntry
+@@ -564,7 +568,11 @@
+                 .toFile()
+         val clientsDataStore =
+             PreferenceDataStoreFactory.create(
+-                produceFile = { java.io.File(tempDir, "oauth_clients.preferences_pb") },
++                storage = OkioStorage(
++                    fileSystem = FileSystem.SYSTEM,
++                    serializer = PreferencesSerializer,
++                    producePath = { java.io.File(tempDir, "oauth_clients.preferences_pb").toOkioPath() },
++                ),
+             )
+         // spyk wraps the real impl transparently so tests can coVerify last-used touches.
+         val clientRepository = io.mockk.spyk(OAuthClientRepositoryImpl(clientsDataStore, deps.serverLog))
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/oauth/OAuthClientRepositoryImplTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/oauth/OAuthClientRepositoryImplTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/oauth/OAuthClientRepositoryImplTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/oauth/OAuthClientRepositoryImplTest.kt
+@@ -1,7 +1,11 @@
+ package com.danielealbano.androidremotecontrolmcp.mcp.oauth
+ 
+ import androidx.datastore.core.DataStore
++import androidx.datastore.core.okio.OkioStorage
+ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
++import androidx.datastore.preferences.core.PreferencesSerializer
++import okio.FileSystem
++import okio.Path.Companion.toOkioPath
+ import androidx.datastore.preferences.core.Preferences
+ import com.danielealbano.androidremotecontrolmcp.data.model.ServerLogEntry
+ import com.danielealbano.androidremotecontrolmcp.data.repository.OAuthClientRepositoryImpl
+@@ -39,7 +43,11 @@
+         dataStore =
+             PreferenceDataStoreFactory.create(
+                 scope = testScope.backgroundScope,
+-                produceFile = { File(tempDir, "oauth_clients_$counter.preferences_pb") },
++                storage = OkioStorage(
++                    fileSystem = FileSystem.SYSTEM,
++                    serializer = PreferencesSerializer,
++                    producePath = { File(tempDir, "oauth_clients_$counter.preferences_pb").toOkioPath() },
++                ),
+             )
+         repository = OAuthClientRepositoryImpl(dataStore, serverLog)
+     }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ArcTunnelSettingsImplTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ArcTunnelSettingsImplTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ArcTunnelSettingsImplTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ArcTunnelSettingsImplTest.kt
+@@ -1,7 +1,11 @@
+ package com.danielealbano.androidremotecontrolmcp.data.repository
+ 
+ import androidx.datastore.core.DataStore
++import androidx.datastore.core.okio.OkioStorage
+ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
++import androidx.datastore.preferences.core.PreferencesSerializer
++import okio.FileSystem
++import okio.Path.Companion.toOkioPath
+ import androidx.datastore.preferences.core.Preferences
+ import com.danielealbano.androidremotecontrolmcp.data.model.ServerLogEntry
+ import com.danielealbano.androidremotecontrolmcp.testutil.RecordingServerLogRepository
+@@ -36,7 +40,11 @@
+         dataStore =
+             PreferenceDataStoreFactory.create(
+                 scope = testScope.backgroundScope,
+-                produceFile = { File(tempDir, "arc_tunnel_settings.preferences_pb") },
++                storage = OkioStorage(
++                    fileSystem = FileSystem.SYSTEM,
++                    serializer = PreferencesSerializer,
++                    producePath = { File(tempDir, "arc_tunnel_settings.preferences_pb").toOkioPath() },
++                ),
+             )
+         settings = ArcTunnelSettingsImpl(dataStore, SettingsChangeLogger(serverLog, Dispatchers.Unconfined, 0L))
+     }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/DownloadSettingsImplTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/DownloadSettingsImplTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/DownloadSettingsImplTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/DownloadSettingsImplTest.kt
+@@ -1,7 +1,11 @@
+ package com.danielealbano.androidremotecontrolmcp.data.repository
+ 
+ import androidx.datastore.core.DataStore
++import androidx.datastore.core.okio.OkioStorage
+ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
++import androidx.datastore.preferences.core.PreferencesSerializer
++import okio.FileSystem
++import okio.Path.Companion.toOkioPath
+ import androidx.datastore.preferences.core.Preferences
+ import com.danielealbano.androidremotecontrolmcp.data.model.ServerLogEntry
+ import com.danielealbano.androidremotecontrolmcp.testutil.RecordingServerLogRepository
+@@ -35,7 +39,11 @@
+         dataStore =
+             PreferenceDataStoreFactory.create(
+                 scope = testScope.backgroundScope,
+-                produceFile = { File(tempDir, "download_settings.preferences_pb") },
++                storage = OkioStorage(
++                    fileSystem = FileSystem.SYSTEM,
++                    serializer = PreferencesSerializer,
++                    producePath = { File(tempDir, "download_settings.preferences_pb").toOkioPath() },
++                ),
+             )
+         settings = DownloadSettingsImpl(dataStore, SettingsChangeLogger(serverLog, Dispatchers.Unconfined, 0L))
+     }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryLoggingTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryLoggingTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryLoggingTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryLoggingTest.kt
+@@ -2,7 +2,11 @@
+ 
+ import android.util.Log
+ import androidx.datastore.core.DataStore
++import androidx.datastore.core.okio.OkioStorage
+ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
++import androidx.datastore.preferences.core.PreferencesSerializer
++import okio.FileSystem
++import okio.Path.Companion.toOkioPath
+ import androidx.datastore.preferences.core.Preferences
+ import com.danielealbano.androidremotecontrolmcp.data.model.ServerLogEntry
+ import com.danielealbano.androidremotecontrolmcp.data.model.ToolPermissionsConfig
+@@ -53,7 +57,11 @@
+         dataStore =
+             PreferenceDataStoreFactory.create(
+                 scope = testScope.backgroundScope,
+-                produceFile = { File(tempDir, "logging_settings_$fileCounter.preferences_pb") },
++                storage = OkioStorage(
++                    fileSystem = FileSystem.SYSTEM,
++                    serializer = PreferencesSerializer,
++                    producePath = { File(tempDir, "logging_settings_$fileCounter.preferences_pb").toOkioPath() },
++                ),
+             )
+         val changeLogger = SettingsChangeLogger(serverLog, testDispatcher, WINDOW)
+         repository =
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryServerRunningTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryServerRunningTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryServerRunningTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryServerRunningTest.kt
+@@ -2,7 +2,11 @@
+ 
+ import android.util.Log
+ import androidx.datastore.core.DataStore
++import androidx.datastore.core.okio.OkioStorage
+ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
++import androidx.datastore.preferences.core.PreferencesSerializer
++import okio.FileSystem
++import okio.Path.Companion.toOkioPath
+ import androidx.datastore.preferences.core.Preferences
+ import com.danielealbano.androidremotecontrolmcp.testutil.RecordingServerLogRepository
+ import io.mockk.every
+@@ -43,7 +47,11 @@
+         dataStore =
+             PreferenceDataStoreFactory.create(
+                 scope = testScope.backgroundScope,
+-                produceFile = { File(tempDir, "server_running.preferences_pb") },
++                storage = OkioStorage(
++                    fileSystem = FileSystem.SYSTEM,
++                    serializer = PreferencesSerializer,
++                    producePath = { File(tempDir, "server_running.preferences_pb").toOkioPath() },
++                ),
+             )
+         val changeLogger =
+             SettingsChangeLogger(
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryUpdateCheckTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryUpdateCheckTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryUpdateCheckTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryUpdateCheckTest.kt
+@@ -2,7 +2,11 @@
+ 
+ import android.util.Log
+ import androidx.datastore.core.DataStore
++import androidx.datastore.core.okio.OkioStorage
+ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
++import androidx.datastore.preferences.core.PreferencesSerializer
++import okio.FileSystem
++import okio.Path.Companion.toOkioPath
+ import androidx.datastore.preferences.core.Preferences
+ import com.danielealbano.androidremotecontrolmcp.data.model.AvailableUpdate
+ import com.danielealbano.androidremotecontrolmcp.testutil.RecordingServerLogRepository
+@@ -48,7 +52,11 @@
+         dataStore =
+             PreferenceDataStoreFactory.create(
+                 scope = testScope.backgroundScope,
+-                produceFile = { File(tempDir, "update_check.preferences_pb") },
++                storage = OkioStorage(
++                    fileSystem = FileSystem.SYSTEM,
++                    serializer = PreferencesSerializer,
++                    producePath = { File(tempDir, "update_check.preferences_pb").toOkioPath() },
++                ),
+             )
+         val changeLogger =
+             SettingsChangeLogger(
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelIdentityStore.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelIdentityStore.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelIdentityStore.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelIdentityStore.kt
+@@ -5,6 +5,8 @@
+ import kotlinx.serialization.Serializable
+ import java.io.File
+ import java.io.IOException
++import java.nio.file.Files
++import java.nio.file.StandardCopyOption
+ 
+ /**
+  * Marks a saved certificate as checked by [ArcTunnelRenewals.checkSavedChain]: it was renewed, or there was nothing to
+@@ -134,7 +136,11 @@
+         file.parentFile?.mkdirs()
+         val tmp = File(file.path + ".tmp")
+         tmp.writeText(ArcTunnelJson.encodeToString(ArcTunnelSavedIdentity.serializer(), saved))
+-        check(tmp.renameTo(file)) { "could not move ${tmp.path} into place" }
++        try {
++            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
++        } catch (e: IOException) {
++            throw IllegalStateException("could not move $tmp into place", e)
++        }
+     }
+ 
+     private companion object {
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt
+@@ -14,6 +14,8 @@
+ import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.withContext
+ import java.io.File
++import java.nio.file.Files
++import java.nio.file.StandardCopyOption
+ import java.security.MessageDigest
+ import javax.inject.Inject
+ import javax.inject.Singleton
+@@ -142,12 +144,8 @@
+                     Result.failure(IllegalStateException("checksum mismatch for ${asset.fileName}"))
+                 }
+ 
+-                !part.renameTo(target) -> {
+-                    part.delete()
+-                    Result.failure(IllegalStateException("rename failed for ${asset.fileName}"))
+-                }
+-
+                 else -> {
++                    Files.move(part.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                     Result.success(Unit)
+                 }
+             }
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogSegmentedStore.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogSegmentedStore.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogSegmentedStore.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogSegmentedStore.kt
+@@ -7,7 +7,7 @@
+ import java.io.FileOutputStream
+ import java.io.RandomAccessFile
+ import java.nio.ByteBuffer
+-import java.nio.channels.FileChannel
++import java.nio.file.Files
+ 
+ /** Result of one append: the new entry's index ref plus any segment(s) evicted by rotation. */
+ data class AppendResult(
+@@ -19,7 +19,7 @@
+  * Segmented on-disk circular log. Entries append to a segment pair `NNNNN.idx`/`NNNNN.data`; a
+  * segment holds at most [maxEntriesPerSegment] entries and at most [maxSegments] pairs are kept
+  * (oldest deleted on rotation). Index records are fixed-size
+- * ([ServerLogSegmentFiles.INDEX_RECORD_BYTES]) so the index is random-access and memory-mappable;
++ * ([ServerLogSegmentFiles.INDEX_RECORD_BYTES]) so the index is random-access;
+  * tool-name/message bytes live in the data file. The active segment's append streams stay open
+  * (reopened on rotation/[clear]) so an append costs no open/close syscalls. File naming and
+  * record parsing live in [ServerLogSegmentFiles].
+@@ -130,6 +130,12 @@
+             openStreamsLocked()
+         }
+ 
++    /** Releases open file handles; subsequent use reopens the existing segments. */
++    internal suspend fun close() = mutex.withLock {
++        closeStreamsLocked()
++        initialized = false
++    }
++
+     private fun ensureInitializedLocked() {
+         if (initialized) return
+         directory.mkdirs()
+@@ -167,8 +173,8 @@
+     }
+ 
+     private fun deletePairLocked(seq: Int) {
+-        ServerLogSegmentFiles.indexFile(directory, seq).delete()
+-        ServerLogSegmentFiles.dataFile(directory, seq).delete()
++        Files.deleteIfExists(ServerLogSegmentFiles.indexFile(directory, seq).toPath())
++        Files.deleteIfExists(ServerLogSegmentFiles.dataFile(directory, seq).toPath())
+     }
+ 
+     private fun segmentSeqsLocked(): List<Int> = ServerLogSegmentFiles.segmentSeqs(directory)
+@@ -227,10 +233,11 @@
+         if (recordCount == 0) return emptyList()
+         val entries = ArrayList<ServerLogIndexEntry>(recordCount)
+         RandomAccessFile(idx, "r").use { raf ->
+-            val mappedSize = recordCount.toLong() * INDEX_RECORD_BYTES
+-            val buffer = raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, mappedSize)
++            val bytes = ByteArray(INDEX_RECORD_BYTES)
++            val buffer = ByteBuffer.wrap(bytes)
+             for (slot in 0 until recordCount) {
+-                buffer.position(slot * INDEX_RECORD_BYTES)
++                raf.readFully(bytes)
++                buffer.position(0)
+                 val timestamp = buffer.long
+                 val dataOffset = buffer.int
+                 val duration = buffer.int
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogRepositoryImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogRepositoryImpl.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogRepositoryImpl.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogRepositoryImpl.kt
+@@ -26,7 +26,7 @@
+ /**
+  * Disk-backed [ServerLogRepository]. [log] enqueues to an unbounded channel drained by a single
+  * writer coroutine (writes are strictly ordered; callers never block). The full index is held in
+- * an in-memory cache — loaded once from the store's memory-mapped read, appended incrementally
++ * an in-memory cache — loaded once from the store's index read, appended incrementally
+  * per write, pruned on rotation, reset on [clear] — so readers never rescan the segment files.
+  * Messages and tool names pass through [Logger.sanitize] as a backstop (it masks UUID-format
+  * tokens only); non-UUID secrets never reach [log] because the emitters exclude them by
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogSegmentedStoreTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogSegmentedStoreTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogSegmentedStoreTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogSegmentedStoreTest.kt
+@@ -2,6 +2,8 @@
+ 
+ import com.danielealbano.androidremotecontrolmcp.data.model.ServerLogEntry
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.runBlocking
++import org.junit.jupiter.api.AfterEach
+ import kotlinx.coroutines.test.runTest
+ import org.junit.jupiter.api.Assertions.assertEquals
+ import org.junit.jupiter.api.Assertions.assertFalse
+@@ -20,10 +22,15 @@
+     @TempDir
+     lateinit var tempDir: File
+ 
++    private val stores = mutableListOf<ServerLogSegmentedStore>()
++
++    @AfterEach
++    fun releaseStores() = runBlocking { stores.forEach { it.close() } }
++
+     private fun store(
+         maxEntriesPerSegment: Int = ServerLogSegmentedStore.MAX_ENTRIES_PER_SEGMENT,
+         maxSegments: Int = ServerLogSegmentedStore.MAX_SEGMENTS,
+-    ) = ServerLogSegmentedStore(File(tempDir, "logs"), maxEntriesPerSegment, maxSegments)
++    ) = ServerLogSegmentedStore(File(tempDir, "logs"), maxEntriesPerSegment, maxSegments).also(stores::add)
+ 
+     @Test
+     fun `append then readIndex and readEntry roundtrip`() =
+@@ -177,7 +184,8 @@
+             store.append(1L, ServerLogEntry.Type.SERVER, "a", null, null)
+             val ref = store.readIndex().first()
+ 
+-            ServerLogSegmentFiles.dataFile(File(tempDir, "logs"), ref.segmentSeq).delete()
++            store.close()
++            assertTrue(ServerLogSegmentFiles.dataFile(File(tempDir, "logs"), ref.segmentSeq).delete())
+ 
+             assertEquals(ServerLogSegmentedStore.CORRUPTED_ENTRY_MESSAGE, store.readEntry(ref).message)
+         }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogRepositoryImplTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogRepositoryImplTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogRepositoryImplTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/ServerLogRepositoryImplTest.kt
+@@ -9,6 +9,7 @@
+ import io.mockk.unmockkStatic
+ import kotlinx.coroutines.CoroutineDispatcher
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.runBlocking
+ import kotlinx.coroutines.test.StandardTestDispatcher
+ import kotlinx.coroutines.test.advanceUntilIdle
+ import kotlinx.coroutines.test.runTest
+@@ -28,6 +29,8 @@
+     @TempDir
+     lateinit var tempDir: File
+ 
++    private val stores = mutableListOf<ServerLogSegmentedStore>()
++
+     @BeforeEach
+     fun setUp() {
+         mockkStatic(Log::class)
+@@ -36,11 +39,17 @@
+ 
+     @AfterEach
+     fun tearDown() {
++        runBlocking { stores.forEach { it.close() } }
+         unmockkStatic(Log::class)
+     }
+ 
++    private fun newStore(
++        maxEntries: Int = ServerLogSegmentedStore.MAX_ENTRIES_PER_SEGMENT,
++        maxSegments: Int = ServerLogSegmentedStore.MAX_SEGMENTS,
++    ) = ServerLogSegmentedStore(File(tempDir, "logs"), maxEntries, maxSegments).also(stores::add)
++
+     private fun repo(dispatcher: CoroutineDispatcher): ServerLogRepositoryImpl =
+-        ServerLogRepositoryImpl(ServerLogSegmentedStore(File(tempDir, "logs")), dispatcher)
++        ServerLogRepositoryImpl(newStore(), dispatcher)
+ 
+     @Test
+     fun `log persists entry and bumps revision`() =
+@@ -114,7 +123,8 @@
+             advanceUntilIdle()
+             assertEquals(2, repo.readIndex().size)
+ 
+-            File(tempDir, "logs").listFiles { f -> f.name.endsWith(".idx") }?.forEach { it.delete() }
++            stores.single().close()
++            File(tempDir, "logs").listFiles { f -> f.name.endsWith(".idx") }?.forEach { assertTrue(it.delete()) }
+ 
+             assertEquals(2, repo.readIndex().size)
+         }
+@@ -123,7 +133,7 @@
+     fun `index cache stays consistent across rotation`() =
+         runTest {
+             val dispatcher = StandardTestDispatcher(testScheduler)
+-            val repo = ServerLogRepositoryImpl(ServerLogSegmentedStore(File(tempDir, "logs"), 3, 2), dispatcher)
++            val repo = ServerLogRepositoryImpl(newStore(3, 2), dispatcher)
+             repeat(7) { i -> repo.log(ServerLogEntry.Type.SERVER, "m$i") }
+             advanceUntilIdle()
+ 
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
+@@ -46,11 +46,13 @@
+  *   invalid route is flagged (`TunnelEndpoint.valid == false`) for the UI to show
+  *   a warning — it never stops the tunnel.
+  */
+-class CloudflareTunnelProvider
+-    @Inject
+-    constructor(
++class CloudflareTunnelProvider internal constructor(
+         private val binaryResolver: CloudflaredBinaryResolver,
++        private val processCommand: (List<String>) -> List<String>,
+     ) : TunnelProvider {
++        @Inject
++        constructor(binaryResolver: CloudflaredBinaryResolver) : this(binaryResolver, { it })
++
+         private val _status = MutableStateFlow<TunnelStatus>(TunnelStatus.Disconnected)
+         override val status: StateFlow<TunnelStatus> = _status.asStateFlow()
+ 
+@@ -99,7 +101,7 @@
+                 if (config.cloudflareTunnelExtraArgs.isNotBlank()) {
+                     args.addAll(parseCommandLineArguments(config.cloudflareTunnelExtraArgs))
+                 }
+-                val pb = ProcessBuilder(args)
++                val pb = ProcessBuilder(processCommand(args))
+                 pb.redirectErrorStream(false)
+                 val proc = pb.start()
+                 process = proc
+@@ -155,7 +157,7 @@
+                 if (config.cloudflareTunnelExtraArgs.isNotBlank()) {
+                     args.addAll(parseCommandLineArguments(config.cloudflareTunnelExtraArgs))
+                 }
+-                val pb = ProcessBuilder(args)
++                val pb = ProcessBuilder(processCommand(args))
+                 pb.redirectErrorStream(false)
+                 val proc = pb.start()
+                 process = proc
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProviderTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProviderTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProviderTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProviderTest.kt
+@@ -27,7 +27,7 @@
+ class CloudflareTunnelProviderTest {
+     private val mockBinaryResolver = mockk<CloudflaredBinaryResolver>()
+ 
+-    private fun createProvider(): CloudflareTunnelProvider = CloudflareTunnelProvider(mockBinaryResolver)
++    private fun createProvider(): CloudflareTunnelProvider = CloudflareTunnelProvider(mockBinaryResolver, ::testCloudflaredCommand)
+ 
+     @Nested
+     @DisplayName("start")
+@@ -54,7 +54,7 @@
+             runTest {
+                 val tempScript = File.createTempFile("fake-cloudflared", ".sh")
+                 try {
+-                    tempScript.writeText("#!/bin/sh\nsleep 60\n")
++                    tempScript.writeText("#!/bin/sh\nexec sleep 60\n")
+                     tempScript.setExecutable(true)
+                     every { mockBinaryResolver.resolve() } returns tempScript.absolutePath
+ 
+@@ -255,7 +255,7 @@
+         for (logLine in stderrLines) {
+             sb.append("printf '%s\\n' '").append(logLine).append("' >&2\n")
+         }
+-        sb.append("sleep 60\n")
++        sb.append("exec sleep 60\n")
+         script.writeText(sb.toString())
+         script.setExecutable(true)
+         return script.absolutePath
+@@ -272,12 +272,12 @@
+     private fun fakeBinaryRecordingArgs(argsFile: File): String {
+         val script = File.createTempFile("fake-cloudflared", ".sh")
+         script.deleteOnExit()
+-        val target = argsFile.absolutePath
++        val target = argsFile.absolutePath.replace('\\', '/')
+         script.writeText(
+             "#!/bin/sh\n" +
+                 "printf '%s\\n' \"\$@\" > \"$target.tmp\"\n" +
+                 "mv \"$target.tmp\" \"$target\"\n" +
+-                "sleep 60\n",
++                "exec sleep 60\n",
+         )
+         script.setExecutable(true)
+         return script.absolutePath
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareRateLimitTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareRateLimitTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareRateLimitTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareRateLimitTest.kt
+@@ -36,10 +36,10 @@
+         val script = File.createTempFile("fake-cloudflared-429", ".sh")
+         val provider = CloudflareTunnelProvider(object : CloudflaredBinaryResolver {
+             override fun resolve(): String = script.absolutePath
+-        })
++        }, ::testCloudflaredCommand)
+         try {
+             script.writeText("#!/bin/sh\nprintf '%s\\n' 'quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed' >&2\nexit 1\n")
+-            assertTrue(script.setExecutable(true))
++            if (!isWindowsTestHost()) assertTrue(script.setExecutable(true))
+             provider.start(8080, ServerConfig())
+             val limited = withTimeout(10_000L) { provider.status.first { it is TunnelStatus.Error } }
+             assertEquals(CloudflareTunnelProvider.QUICK_TUNNEL_RATE_LIMIT_MESSAGE, (limited as TunnelStatus.Error).message)
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/TestCloudflaredCommand.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/TestCloudflaredCommand.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/TestCloudflaredCommand.kt
+@@ -0,0 +1,15 @@
++package com.danielealbano.androidremotecontrolmcp.services.tunnel
++
++import java.io.File
++
++internal fun isWindowsTestHost(): Boolean = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
++
++/** Run the real POSIX fixture scripts via Git for Windows; never used by Android. */
++internal fun testCloudflaredCommand(args: List<String>): List<String> {
++    if (!isWindowsTestHost() || !args.first().endsWith(".sh")) return args
++    val shell = File(System.getenv("ARC_TEST_SH") ?: File(System.getenv("ProgramFiles") ?: "C:/Program Files", "Git/usr/bin/sh.exe").path)
++    require(shell.isFile) { "Windows shell fixture requires Git for Windows or ARC_TEST_SH" }
++    // A non-login MSYS shell does not add /usr/bin to the inherited Windows PATH.
++    val setup = "PATH=/usr/bin:\$PATH; export PATH; . \"\$0\""
++    return listOf(shell.absolutePath, "-c", setup, args.first().replace('\\', '/')) + args.drop(1)
++}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/AndroidCloudflareBinaryResolver.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/AndroidCloudflareBinaryResolver.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/AndroidCloudflareBinaryResolver.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/AndroidCloudflareBinaryResolver.kt
+@@ -14,11 +14,13 @@
+  * `useLegacyPackaging = true`). The native library directory has execute permissions,
+  * allowing the binary to be run as a child process via `ProcessBuilder`.
+  */
+-class AndroidCloudflareBinaryResolver
+-    @Inject
+-    constructor(
+-        @param:ApplicationContext private val context: Context,
++class AndroidCloudflareBinaryResolver internal constructor(
++        private val context: Context,
++        private val executable: (File) -> Boolean,
+     ) : CloudflaredBinaryResolver {
++        @Inject
++        constructor(@ApplicationContext context: Context) : this(context, File::canExecute)
++
+         override fun resolve(): String? {
+             val nativeLibDir = context.applicationInfo.nativeLibraryDir
+             val binaryFile = File(nativeLibDir, LIBRARY_NAME)
+@@ -29,7 +31,7 @@
+                     null
+                 }
+ 
+-                !binaryFile.canExecute() -> {
++                !executable(binaryFile) -> {
+                     Log.e(TAG, "cloudflared binary is not executable: ${binaryFile.absolutePath}")
+                     null
+                 }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/AndroidCloudflareBinaryResolverTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/AndroidCloudflareBinaryResolverTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/AndroidCloudflareBinaryResolverTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/AndroidCloudflareBinaryResolverTest.kt
+@@ -61,9 +61,15 @@
+         fun `returns null when binary exists but is not executable`() {
+             val binaryFile = File(tempDir, "libcloudflared.so")
+             binaryFile.writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+-            binaryFile.setExecutable(false, false)
+-
+-            val resolver = createResolver()
++            val resolver = if (isWindowsTestHost()) {
++                AndroidCloudflareBinaryResolver(mockContext) { file ->
++                    assertEquals(binaryFile, file)
++                    false
++                }
++            } else {
++                binaryFile.setExecutable(false, false)
++                createResolver()
++            }
+             val result = resolver.resolve()
+ 
+             assertNull(result)
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelDialBack.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelDialBack.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelDialBack.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelDialBack.kt
+@@ -27,6 +27,7 @@
+     private val serverTls: SSLContext,
+     private val allowLocalTargets: Boolean = false,
+     private val timeoutMs: Long = TIMEOUT_MS,
++    private val newSocket: () -> Socket = ::Socket,
+     private val keepalive: (Socket) -> Unit = ArcTunnelKeepalive::enable,
+ ) {
+     /**
+@@ -62,7 +63,7 @@
+             val host = hostPart.removePrefix("[").removeSuffix("]")
+             val port =
+                 requireNotNull(target.addr.substring(sep + 1).toIntOrNull()) { "bad dial-back port in ${target.addr}" }
+-            val raw = Socket()
++            val raw = newSocket()
+             val state = AtomicInteger(OPENING)
+             if (!sessions.add(raw)) throw IOException("control stream ended before the dial-back to ${target.addr}")
+             val deadline =
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelDialBackTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelDialBackTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelDialBackTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/arctunnel/ArcTunnelDialBackTest.kt
+@@ -14,7 +14,8 @@
+ import java.io.IOException
+ import java.io.InputStream
+ import java.net.InetAddress
+-import java.net.InetSocketAddress
++import java.net.SocketAddress
++import java.net.SocketException
+ import java.net.ServerSocket
+ import java.net.Socket
+ import java.net.SocketTimeoutException
+@@ -36,14 +37,12 @@
+             .build()
+             .sslContext()
+     private val sessions = ArcTunnelSessions {}
+-    private val fillers = mutableListOf<Socket>()
+ 
+     /** The sockets the dial-back applied its keepalive to, and whether each was connected at that moment. */
+     private val keptAlive = mutableListOf<Pair<Socket, Boolean>>()
+ 
+     @AfterEach
+     fun tearDown() {
+-        fillers.forEach { it.close() }
+         peer.close()
+     }
+ 
+@@ -171,28 +170,29 @@
+     @Test
+     fun `deadline ends a stalled connect`() =
+         runBlocking {
+-            val full = ServerSocket(0, 1, loopback)
+-            try {
+-                // Fill the accept queue so further SYNs are dropped and a connect stalls.
+-                repeat(FILLERS) {
+-                    runCatching {
+-                        Socket().also { s ->
+-                            fillers += s
+-                            s.connect(InetSocketAddress(loopback, full.localPort), FILLER_CONNECT_MS)
+-                        }
+-                    }
+-                }
+-                val startedAt = System.nanoTime()
+-
+-                val stalled = target("127.0.0.1:${full.localPort}")
+-                val error = failureOf { dialBack(timeoutMs = DEADLINE_MS).open(stalled, sessions) }
+-
+-                assertTrue(error is SocketTimeoutException, "error $error")
+-                assertTrue((System.nanoTime() - startedAt) / NANOS_PER_MS < BUDGET_MS)
+-                assertEquals(0, sessions.size())
+-            } finally {
+-                full.close()
+-            }
++            val released = CountDownLatch(1)
++            val socket = object : Socket() {
++                override fun connect(endpoint: SocketAddress?, timeout: Int) {
++                    check(released.await(5, TimeUnit.SECONDS)) { "Deadline did not close the socket" }
++                    throw SocketException("closed")
++                }
++
++                override fun close() {
++                    released.countDown()
++                    super.close()
++                }
++            }
++            val dial = ArcTunnelDialBack(
++                ArcTunnelTestServer.CONTROL_HOST, clientTls, clientTls, true, DEADLINE_MS,
++                newSocket = { socket },
++            )
++            val startedAt = System.nanoTime()
++            val error = failureOf { dial.open(target(), sessions) }
++
++            assertTrue(error is SocketTimeoutException, "error $error")
++            assertTrue((System.nanoTime() - startedAt) / NANOS_PER_MS < BUDGET_MS)
++            assertEquals(0, sessions.size())
++            assertTrue(socket.isClosed)
+         }
+ 
+     @Test
+@@ -345,8 +345,6 @@
+         const val NANOS_PER_MS = 1_000_000L
+         const val TRICKLE_MS = 100L
+         const val POLL_MS = 20L
+-        const val FILLERS = 8
+-        const val FILLER_CONNECT_MS = 200
+         const val NOTHING_ACCEPTED_MS = 300
+     }
+ }
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -535,7 +535,8 @@
+     )
+     maxHeapSize = "3g"
+     // Distribute tests across all available CPU cores for faster execution.
+-    maxParallelForks = (Runtime.getRuntime().availableProcessors()).coerceAtLeast(1)
++    maxParallelForks = providers.gradleProperty("ARC_TEST_FORKS").orNull?.toInt()?.coerceIn(1, 12)
++        ?: Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+     // MockK uses byte-buddy/reflection internally; JDK 17 strong encapsulation
+     // blocks access to these packages from unnamed modules, causing test failures.
+     jvmArgs(
