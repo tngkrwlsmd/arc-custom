@@ -1112,14 +1112,14 @@ diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpAp
 index 79eb239..e4c49bd 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpApplication.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpApplication.kt
-@@ -47,6 +47,7 @@ class McpApplication :
- 
-     override fun onCreate() {
-         super.onCreate()
-+        com.danielealbano.androidremotecontrolmcp.privacy.ProtectedApps.initialize(this)
-         // Flavor-specific one-time migrations (gms: geofence config → dedicated key), launched eagerly
-         // on a background coroutine (non-blocking — must never stall onCreate). No-op in foss.
+@@ -54,6 +54,7 @@ class McpApplication :
          runFlavorStartupMigrations(this)
+         createNotificationChannels()
+         updateInstallTracker.restorePendingInstall()
++        com.danielealbano.androidremotecontrolmcp.privacy.ProtectedApps.initialize(this)
+         ArcTunnelServiceAlertsImpl.clearLeftover(this)
+         configureOsmdroid()
+         appIconCache.preload()
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt
 new file mode 100644
 index 0000000..d7921fc
