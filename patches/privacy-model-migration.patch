@@ -1155,7 +1155,7 @@ index 0000000..d7921fc
 +    fun save(context: Context, value: Set<String>): Boolean {
 +        if (unavailable) return false
 +        val copy = value.toSet()
-+        if (!preferences(context).edit().putStringSet(KEY, copy).commit()) return false
++        if (!runCatching { preferences(context).edit().putStringSet(KEY, copy).commit() }.getOrDefault(false)) return false
 +        selected = copy
 +        return true
 +    }
@@ -1175,8 +1175,8 @@ index 0000000..d7921fc
 +
 +    fun denies(tool: String, arguments: JsonObject?): Boolean {
 +        if (unavailable) return true
-+        val protected = selected
-+        if (protected.isEmpty()) return false
++        val protectedPackages = selected
++        if (protectedPackages.isEmpty()) return false
 +        val service = McpAccessibilityService.instance ?: return true
 +        return try {
 +            val visible = service.getAccessibilityWindows()
@@ -1184,7 +1184,7 @@ index 0000000..d7921fc
 +                .map { it.root?.packageName?.toString() }
 +            val active = service.getRootNode()?.packageName?.toString()
 +            val target = (arguments?.get("package_id") as? JsonPrimitive)?.content
-+            shouldDeny(protected + service.packageName, visible + listOf(active), tool, target,
++            shouldDeny(protectedPackages + service.packageName, visible + listOf(active), tool, target,
 +                tool == "get_screen_state" && arguments?.containsKey("cursor") == true)
 +        } catch (_: RuntimeException) {
 +            true
@@ -1247,8 +1247,8 @@ index 0000000..1b7cb62
 +        entries = withContext(Dispatchers.IO) {
 +            val pm = context.packageManager
 +            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-+            val labels = pm.queryIntentActivities(intent, 0)
-+                .associate { it.activityInfo.packageName to it.loadLabel(pm).toString() }
++            val labels = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
++                .associate { it.activityInfo.packageName to runCatching { it.loadLabel(pm).toString() }.getOrDefault(it.activityInfo.packageName) }
 +            ((labels.keys + saved) - context.packageName).map { it to (labels[it] ?: it) }.sortedBy { it.second }
 +        }
 +    }
