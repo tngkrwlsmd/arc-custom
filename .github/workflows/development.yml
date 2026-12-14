@@ -1,0 +1,98 @@
+name: ARC development checks
+on:
+  push:
+    branches:
+      - main
+      - 'dev/**'
+    paths:
+      - 'patches/**'
+      - 'scripts/**'
+      - '.github/workflows/development.yml'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: Official stable source tag (empty uses latest)
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: arc-development-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.pin.outputs.tag }}
+      source_commit: ${{ steps.pin.outputs.source_commit }}
+      upstream_sha256: ${{ steps.pin.outputs.upstream_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Pin stable upstream
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.upstream_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$REQUESTED_TAG"
+          if [[ -z "$tag" ]]; then
+            tag=$(gh api repos/danielealbano/android-remote-control-mcp/releases/latest --jq .tag_name)
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          python3 scripts/ci_policy.py "$tag"
+  verify:
+    needs: pin
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [test, build]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+        with:
+          cache-read-only: false
+      - name: Verify development build and regression tests
+        env:
+          UPSTREAM_TAG: ${{ needs.pin.outputs.tag }}
+          UPSTREAM_COMMIT: ${{ needs.pin.outputs.source_commit }}
+          UPSTREAM_SHA256: ${{ needs.pin.outputs.upstream_sha256 }}
+          MODE: ${{ matrix.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == test ]]; then
+            python3 scripts/test_version.py
+            python3 scripts/test_ci_policy.py
+            python3 scripts/test_live_policy.py
+          fi
+          python3 scripts/build.py "$UPSTREAM_TAG" "$MODE"
+      - name: Preserve test reports
+        if: always() && matrix.mode == 'test'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: arc-development-test-reports
+          path: ${{ runner.temp }}/arc-build/source/app/build/test-results/testFossDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Preserve development outputs (never signed or published)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: arc-development-${{ matrix.mode }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
