@@ -1,0 +1,864 @@
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/McpAccessibilityService.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/McpAccessibilityService.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/McpAccessibilityService.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/McpAccessibilityService.kt
+@@ -5,6 +5,7 @@
+ import android.accessibilityservice.InputMethod
+ import android.content.ComponentCallbacks2
+ import android.content.Context
++import android.content.Intent
+ import android.content.res.Configuration
+ import android.graphics.Bitmap
+ import android.graphics.Color
+@@ -25,6 +26,7 @@
+ import android.view.accessibility.AccessibilityWindowInfo
+ import android.widget.TextView
+ import com.danielealbano.androidremotecontrolmcp.services.screencapture.ScreenshotPacer
++import com.danielealbano.androidremotecontrolmcp.utils.PermissionUtils
+ import dagger.hilt.EntryPoint
+ import dagger.hilt.InstallIn
+ import dagger.hilt.android.EntryPointAccessors
+@@ -33,6 +35,8 @@
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.cancel
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.suspendCancellableCoroutine
+ import kotlinx.coroutines.withTimeoutOrNull
+ import java.util.concurrent.Executor
+@@ -66,6 +70,8 @@
+ 
+     // Keep the tree, geometry, screenshot and gesture on the same logical display.
+     // An explicit launch pins the package, not a transient MuMu display number.
++    enum class ConnectionState { DISCONNECTED, CONNECTING, READY, FAILED }
++
+     @Volatile private var requestedPackage: String? = null
+     @Volatile private var selectedDisplayId: Int? = null
+     @Volatile private var displayGeneration: Long = 0L
+@@ -114,6 +120,30 @@
+         return id
+     }
+ 
++    /** Global actions cannot target a display through the public Android API. */
++    fun focusedDisplayForGlobalAction(): Int? {
++        val all = getWindowsOnAllDisplays()
++        val focused = (0 until all.size()).filter { index -> all.valueAt(index).any { it.isFocused } }
++        return focused.singleOrNull()?.let { all.keyAt(it) }
++    }
++
++    fun globalActionWindowIdentity(displayId: Int): String? {
++        val candidates = getWindowsOnAllDisplays().get(displayId).orEmpty()
++        val window = candidates.firstOrNull { it.isFocused }
++            ?: candidates.firstOrNull { it.isActive }
++            ?: return null
++        val root = window.root ?: return null
++        return listOf(window.id, root.packageName, root.className).joinToString(":")
++    }
++
++    @Synchronized
++    fun followVerifiedGlobalAction(displayId: Int) {
++        requestedPackage = null
++        updateSelectedDisplay(displayId)
++        displayGeneration++
++        invalidateCache(nodeCache)
++    }
++
+     private fun updateSelectedDisplay(id: Int) {
+         if (selectedDisplayId != id) {
+             selectedDisplayId = id
+@@ -141,21 +171,37 @@
+ 
+     override fun onServiceConnected() {
+         super.onServiceConnected()
+-
+-        instance = this
+-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+-        serviceScope = scope
+-        nodeCache = resolveNodeCache()
+-        cacheInvalidationDebouncer =
+-            CacheInvalidationDebouncer(
+-                scope = scope,
+-                debounceMillis = CACHE_INVALIDATION_DEBOUNCE_MS,
+-                onSettled = { invalidateCache(nodeCache) },
+-            )
+-
+-        configureServiceInfo()
+-
+-        Log.i(TAG, "Accessibility service connected")
++        connectionOwner = this
++        instance = null
++        _connectionState.value = ConnectionState.CONNECTING
++        Log.i(TAG, "Accessibility service initializing")
++        try {
++            cacheInvalidationDebouncer?.cancel()
++            serviceScope?.cancel()
++            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
++            serviceScope = scope
++            nodeCache = resolveNodeCache()
++            cacheInvalidationDebouncer =
++                CacheInvalidationDebouncer(
++                    scope = scope,
++                    debounceMillis = CACHE_INVALIDATION_DEBOUNCE_MS,
++                    onSettled = { invalidateCache(nodeCache) },
++                )
++            configureServiceInfo()
++            instance = this
++            _connectionState.value = ConnectionState.READY
++            Log.i(TAG, "Accessibility service connected")
++        } catch (e: Exception) {
++            releaseConnection()
++            _connectionState.value = ConnectionState.FAILED
++            Log.e(TAG, "Accessibility service initialization failed", e)
++        }
++    }
++
++    override fun onUnbind(intent: Intent?): Boolean {
++        Log.i(TAG, "Accessibility service unbound")
++        releaseConnection()
++        return super.onUnbind(intent)
+     }
+ 
+     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+@@ -204,24 +250,30 @@
+ 
+     override fun onDestroy() {
+         Log.i(TAG, "Accessibility service destroying")
+-
+-        // Stop any pending debounced invalidation before tearing down the scope it runs on.
++        releaseConnection()
++        super.onDestroy()
++    }
++
++    private fun releaseConnection() {
++        val ownsConnection = connectionOwner === this
++        if (ownsConnection) {
++            instance = null
++            connectionOwner = null
++            _connectionState.value = ConnectionState.DISCONNECTED
++            inputMethodInstance = null
++        }
+         cacheInvalidationDebouncer?.cancel()
+         cacheInvalidationDebouncer = null
+-
+-        // Flush the node cache — all AccessibilityNodeInfo references become invalid.
+-        nodeCache?.clear()
++        // The node cache is shared. An old service must not clear a newer connection's cache.
++        if (ownsConnection) nodeCache?.clear()
+         nodeCache = null
+-
+         serviceScope?.cancel()
+         serviceScope = null
+         currentPackageName = null
+         currentActivityName = null
+-        inputMethodInstance = null
++        requestedPackage = null
++        selectedDisplayId = null
+         removeToolCallIndicator()
+-        instance = null
+-
+-        super.onDestroy()
+     }
+ 
+     override fun onLowMemory() {
+@@ -302,7 +354,7 @@
+      * Does NOT check for an active window — multi-window support handles
+      * window availability at tree-parsing time.
+      */
+-    fun isReady(): Boolean = instance != null
++    fun isReady(): Boolean = instance === this && connectionState.value == ConnectionState.READY
+ 
+     /**
+      * Returns the [CoroutineScope] for this service, or null if not connected.
+@@ -535,6 +587,29 @@
+         var instance: McpAccessibilityService? = null
+             private set
+ 
++        private var connectionOwner: McpAccessibilityService? = null
++        @Volatile private var permissionContext: Context? = null
++        private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
++        val connectionState = _connectionState.asStateFlow()
++
++        fun initializePermissionContext(context: Context) {
++            permissionContext = context.applicationContext
++        }
++
++        fun unavailableReason(): String {
++            val allowed = permissionContext?.let { context ->
++                runCatching { PermissionUtils.isAccessibilityServiceEnabled(context, McpAccessibilityService::class.java) }
++                    .getOrNull()
++            }
++            return when {
++                allowed == false -> "Accessibility permission is disabled. Enable it in Android Settings > Accessibility."
++                connectionState.value == ConnectionState.CONNECTING -> "Accessibility service is connecting. Wait for ARC readiness."
++                connectionState.value == ConnectionState.FAILED -> "Accessibility service initialization failed. Check ARC permission status and diagnostic logs."
++                allowed == true -> "Accessibility permission is enabled but the service is disconnected. Check ARC permission status and Android service connection."
++                else -> "Accessibility service is not available (not ready). Check permission and service connection in ARC."
++            }
++        }
++
+         @Volatile
+         var inputMethodInstance: McpInputMethod? = null
+             private set
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpApplication.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpApplication.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpApplication.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpApplication.kt
+@@ -6,6 +6,7 @@
+ import android.util.Log
+ import androidx.hilt.work.HiltWorkerFactory
+ import com.danielealbano.androidremotecontrolmcp.data.repository.SettingsRepository
++import com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService
+ import com.danielealbano.androidremotecontrolmcp.services.apps.AppIconCache
+ import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelServiceAlertsImpl
+ import com.danielealbano.androidremotecontrolmcp.services.update.UpdateCheckScheduler
+@@ -43,6 +44,7 @@
+ 
+     override fun onCreate() {
+         super.onCreate()
++        McpAccessibilityService.initializePermissionContext(this)
+         // Flavor-specific one-time migrations (gms: geofence config → dedicated key), launched eagerly
+         // on a background coroutine (non-blocking — must never stall onCreate). No-op in foss.
+         runFlavorStartupMigrations(this)
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/utils/PermissionUtils.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/utils/PermissionUtils.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/utils/PermissionUtils.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/utils/PermissionUtils.kt
+@@ -4,6 +4,7 @@
+ import android.content.Context
+ import android.content.Intent
+ import android.content.pm.PackageManager
++import android.net.Uri
+ import android.provider.Settings
+ import androidx.core.content.ContextCompat
+ 
+@@ -44,6 +45,12 @@
+      * @param context Application context. Uses [Intent.FLAG_ACTIVITY_NEW_TASK]
+      *   so this can be called from non-Activity contexts.
+      */
++    fun openAppPermissionSettings(context: Context) {
++        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
++            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++        context.startActivity(intent)
++    }
++
+     fun openAccessibilitySettings(context: Context) {
+         val intent =
+             Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
+@@ -94,6 +94,7 @@
+ 
+         private val _isAccessibilityEnabled = MutableStateFlow(false)
+         val isAccessibilityEnabled: StateFlow<Boolean> = _isAccessibilityEnabled.asStateFlow()
++        val accessibilityConnectionState = McpAccessibilityService.connectionState
+ 
+         private val _isNotificationPermissionGranted = MutableStateFlow(false)
+         val isNotificationPermissionGranted: StateFlow<Boolean> = _isNotificationPermissionGranted.asStateFlow()
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt
+@@ -2,8 +2,6 @@
+ 
+ package com.danielealbano.androidremotecontrolmcp.ui.screens.settings
+ 
+-import android.content.Intent
+-import android.provider.Settings
+ import androidx.compose.foundation.isSystemInDarkTheme
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+@@ -44,6 +42,7 @@
+ import androidx.lifecycle.compose.LocalLifecycleOwner
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.danielealbano.androidremotecontrolmcp.R
++import com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService.ConnectionState
+ import com.danielealbano.androidremotecontrolmcp.ui.components.TopBarBackButton
+ import com.danielealbano.androidremotecontrolmcp.ui.components.TopBarTitle
+ import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.MainViewModel
+@@ -70,6 +69,15 @@
+     val lifecycleOwner = LocalLifecycleOwner.current
+ 
+     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
++    val accessibilityConnectionState by viewModel.accessibilityConnectionState.collectAsStateWithLifecycle()
++    val accessibilityReady = isAccessibilityEnabled && accessibilityConnectionState == ConnectionState.READY
++    val accessibilityStatus = when {
++        !isAccessibilityEnabled -> R.string.permission_accessibility_required
++        accessibilityConnectionState == ConnectionState.READY -> R.string.permission_accessibility_ready
++        accessibilityConnectionState == ConnectionState.CONNECTING -> R.string.permission_accessibility_connecting
++        accessibilityConnectionState == ConnectionState.FAILED -> R.string.permission_accessibility_failed
++        else -> R.string.permission_accessibility_disconnected
++    }
+     val isNotificationPermissionGranted by viewModel.isNotificationPermissionGranted.collectAsStateWithLifecycle()
+     val isNotificationListenerEnabled by viewModel.isNotificationListenerEnabled.collectAsStateWithLifecycle()
+     val isCameraPermissionGranted by viewModel.isCameraPermissionGranted.collectAsStateWithLifecycle()
+@@ -111,15 +119,11 @@
+             PermissionRow(
+                 label = stringResource(R.string.permission_accessibility),
+                 rationale = stringResource(R.string.permission_accessibility_rationale),
+-                isEnabled = isAccessibilityEnabled,
+-                buttonText =
+-                    if (isAccessibilityEnabled) {
+-                        stringResource(R.string.permission_enabled)
+-                    } else {
+-                        stringResource(R.string.permission_enable)
+-                    },
+-                onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+-                actionEnabled = !isAccessibilityEnabled,
++                isEnabled = accessibilityReady,
++                statusText = stringResource(accessibilityStatus),
++                buttonText = stringResource(if (isAccessibilityEnabled) R.string.permission_manage else R.string.permission_enable),
++                onAction = { PermissionUtils.openAccessibilitySettings(context) },
++                actionEnabled = true,
+             )
+ 
+             Spacer(modifier = Modifier.height(16.dp))
+@@ -133,14 +137,10 @@
+                 label = stringResource(R.string.permission_notifications),
+                 rationale = stringResource(R.string.permission_notifications_rationale),
+                 isEnabled = isNotificationPermissionGranted,
+-                buttonText =
+-                    if (isNotificationPermissionGranted) {
+-                        stringResource(R.string.permission_granted)
+-                    } else {
+-                        stringResource(R.string.permission_grant)
+-                    },
+-                onAction = onRequestNotificationPermission,
+-                actionEnabled = !isNotificationPermissionGranted,
++                statusText = stringResource(if (isNotificationPermissionGranted) R.string.permission_granted else R.string.permission_not_granted),
++                buttonText = stringResource(if (isNotificationPermissionGranted) R.string.permission_manage else R.string.permission_grant),
++                onAction = { if (isNotificationPermissionGranted) PermissionUtils.openAppPermissionSettings(context) else onRequestNotificationPermission() },
++                actionEnabled = true,
+             )
+ 
+             Spacer(modifier = Modifier.height(8.dp))
+@@ -149,14 +149,10 @@
+                 label = stringResource(R.string.permission_notification_listener),
+                 rationale = stringResource(R.string.permission_notification_listener_rationale),
+                 isEnabled = isNotificationListenerEnabled,
+-                buttonText =
+-                    if (isNotificationListenerEnabled) {
+-                        stringResource(R.string.permission_enabled)
+-                    } else {
+-                        stringResource(R.string.permission_enable)
+-                    },
++                statusText = stringResource(if (isNotificationListenerEnabled) R.string.permission_enabled else R.string.permission_not_granted),
++                buttonText = stringResource(if (isNotificationListenerEnabled) R.string.permission_manage else R.string.permission_enable),
+                 onAction = { PermissionUtils.openNotificationListenerSettings(context) },
+-                actionEnabled = !isNotificationListenerEnabled,
++                actionEnabled = true,
+             )
+ 
+             Spacer(modifier = Modifier.height(8.dp))
+@@ -165,14 +161,10 @@
+                 label = stringResource(R.string.permission_camera),
+                 rationale = stringResource(R.string.permission_camera_rationale),
+                 isEnabled = isCameraPermissionGranted,
+-                buttonText =
+-                    if (isCameraPermissionGranted) {
+-                        stringResource(R.string.permission_granted)
+-                    } else {
+-                        stringResource(R.string.permission_grant)
+-                    },
+-                onAction = onRequestCameraPermission,
+-                actionEnabled = !isCameraPermissionGranted,
++                statusText = stringResource(if (isCameraPermissionGranted) R.string.permission_granted else R.string.permission_not_granted),
++                buttonText = stringResource(if (isCameraPermissionGranted) R.string.permission_manage else R.string.permission_grant),
++                onAction = { if (isCameraPermissionGranted) PermissionUtils.openAppPermissionSettings(context) else onRequestCameraPermission() },
++                actionEnabled = true,
+             )
+ 
+             Spacer(modifier = Modifier.height(8.dp))
+@@ -181,14 +173,10 @@
+                 label = stringResource(R.string.permission_location),
+                 rationale = stringResource(R.string.permission_location_rationale),
+                 isEnabled = isLocationPermissionGranted,
+-                buttonText =
+-                    if (isLocationPermissionGranted) {
+-                        stringResource(R.string.permission_granted)
+-                    } else {
+-                        stringResource(R.string.permission_grant)
+-                    },
+-                onAction = onRequestLocationPermission,
+-                actionEnabled = !isLocationPermissionGranted,
++                statusText = stringResource(if (isLocationPermissionGranted) R.string.permission_granted else R.string.permission_not_granted),
++                buttonText = stringResource(if (isLocationPermissionGranted) R.string.permission_manage else R.string.permission_grant),
++                onAction = { if (isLocationPermissionGranted) PermissionUtils.openAppPermissionSettings(context) else onRequestLocationPermission() },
++                actionEnabled = true,
+             )
+ 
+             // Background Location is geofence-only; rendered via a flavor seam (gms only).
+@@ -206,14 +194,10 @@
+                 label = stringResource(R.string.permission_microphone),
+                 rationale = stringResource(R.string.permission_microphone_rationale),
+                 isEnabled = isMicrophonePermissionGranted,
+-                buttonText =
+-                    if (isMicrophonePermissionGranted) {
+-                        stringResource(R.string.permission_granted)
+-                    } else {
+-                        stringResource(R.string.permission_grant)
+-                    },
+-                onAction = onRequestMicrophonePermission,
+-                actionEnabled = !isMicrophonePermissionGranted,
++                statusText = stringResource(if (isMicrophonePermissionGranted) R.string.permission_granted else R.string.permission_not_granted),
++                buttonText = stringResource(if (isMicrophonePermissionGranted) R.string.permission_manage else R.string.permission_grant),
++                onAction = { if (isMicrophonePermissionGranted) PermissionUtils.openAppPermissionSettings(context) else onRequestMicrophonePermission() },
++                actionEnabled = true,
+             )
+         }
+     }
+@@ -228,6 +212,7 @@
+     onAction: () -> Unit,
+     actionEnabled: Boolean,
+     spokenButtonText: String = buttonText,
++    statusText: String? = null,
+ ) {
+     Row(
+         modifier =
+@@ -246,6 +231,10 @@
+         Spacer(modifier = Modifier.width(8.dp))
+         Column(modifier = Modifier.weight(1f)) {
+             Text(text = label, style = MaterialTheme.typography.bodyLarge)
++            if (statusText != null) {
++                Text(text = statusText, style = MaterialTheme.typography.bodySmall,
++                    color = if (isEnabled) enabledColor() else MaterialTheme.colorScheme.onSurfaceVariant)
++            }
+             Text(
+                 text = rationale,
+                 style = MaterialTheme.typography.bodySmall,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
+@@ -49,6 +49,7 @@
+ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.danielealbano.androidremotecontrolmcp.R
++import com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService.ConnectionState
+ import com.danielealbano.androidremotecontrolmcp.data.model.BindingAddress
+ import com.danielealbano.androidremotecontrolmcp.data.model.ServerStatus
+ import com.danielealbano.androidremotecontrolmcp.data.model.TunnelProviderType
+@@ -122,6 +123,8 @@
+         stringResource(R.string.arc_control_auth_required)
+     } else listenerCheck.startError
+     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
++    val accessibilityConnectionState by viewModel.accessibilityConnectionState.collectAsStateWithLifecycle()
++    val accessibilityReady = isAccessibilityEnabled && accessibilityConnectionState == ConnectionState.READY
+     val isBatteryOptimizationIgnored by viewModel.isBatteryOptimizationIgnored.collectAsStateWithLifecycle()
+     val pendingApprovalCount by viewModel.pendingApprovalCount.collectAsStateWithLifecycle()
+ 
+@@ -148,8 +151,14 @@
+                     .verticalScroll(rememberScrollState())
+                     .padding(16.dp),
+         ) {
+-            if (!isAccessibilityEnabled) {
+-                PermissionWarningCard(onClick = onNavigateToPermissions)
++            if (!accessibilityReady) {
++                val statusTitle = when {
++                    !isAccessibilityEnabled -> R.string.permission_warning_title
++                    accessibilityConnectionState == ConnectionState.CONNECTING -> R.string.permission_accessibility_connecting
++                    accessibilityConnectionState == ConnectionState.FAILED -> R.string.permission_accessibility_failed
++                    else -> R.string.permission_accessibility_disconnected
++                }
++                PermissionWarningCard(title = stringResource(statusTitle), onClick = onNavigateToPermissions)
+                 Spacer(Modifier.height(16.dp))
+             }
+ 
+@@ -229,7 +238,7 @@
+                     }
+                 },
+                 onChannelStopClick = { channelViewModel.stopChannel() },
+-                startEnabled = isAccessibilityEnabled,
++                startEnabled = accessibilityReady,
+                 mcpStartBlockedMessage = startBlocked,
+                 mcpBusy = !relayOnly && renewal.inProgress,
+                 controlActions = relayOnly,
+@@ -398,10 +407,10 @@
+ }
+ 
+ @Composable
+-private fun PermissionWarningCard(onClick: () -> Unit) {
++private fun PermissionWarningCard(title: String, onClick: () -> Unit) {
+     CalloutCard(
+         icon = Icons.Default.Warning,
+-        title = stringResource(R.string.permission_warning_title),
++        title = title,
+     ) {
+         TextButton(onClick = onClick) {
+             Text(stringResource(R.string.permission_warning_action))
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/ActionExecutorImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/ActionExecutorImpl.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/ActionExecutorImpl.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/ActionExecutorImpl.kt
+@@ -5,6 +5,7 @@
+ import android.graphics.Rect
+ import android.os.Bundle
+ import android.util.Log
++import android.view.Display
+ import android.view.accessibility.AccessibilityNodeInfo
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.suspendCancellableCoroutine
+@@ -343,7 +344,7 @@
+             val service =
+                 McpAccessibilityService.instance
+                     ?: return Result.failure(
+-                        IllegalStateException("Accessibility service is not available"),
++                        IllegalStateException(McpAccessibilityService.unavailableReason()),
+                     )
+ 
+             val screenInfo = service.getScreenInfo()
+@@ -501,7 +502,7 @@
+             val service =
+                 McpAccessibilityService.instance
+                     ?: return Result.failure(
+-                        IllegalStateException("Accessibility service is not available"),
++                        IllegalStateException(McpAccessibilityService.unavailableReason()),
+                     )
+ 
+             val windows = service.getAccessibilityWindows()
+@@ -565,7 +566,7 @@
+             val service =
+                 McpAccessibilityService.instance
+                     ?: return Result.failure(
+-                        IllegalStateException("Accessibility service is not available"),
++                        IllegalStateException(McpAccessibilityService.unavailableReason()),
+                     )
+ 
+             val screenInfo = service.getScreenInfo()
+@@ -625,7 +626,7 @@
+             val service =
+                 McpAccessibilityService.instance
+                     ?: return Result.failure(
+-                        IllegalStateException("Accessibility service is not available"),
++                        IllegalStateException(McpAccessibilityService.unavailableReason()),
+                     )
+ 
+             // Validate every path before accessing the Android gesture builder or display.
+@@ -720,7 +721,7 @@
+             val service =
+                 McpAccessibilityService.instance
+                     ?: return Result.failure(
+-                        IllegalStateException("Accessibility service is not available"),
++                        IllegalStateException(McpAccessibilityService.unavailableReason()),
+                     )
+ 
+             // Fast path: check cache for a direct hit
+@@ -880,24 +881,55 @@
+             )
+         }
+ 
+-        private fun performGlobalAction(
++        private suspend fun performGlobalAction(
+             action: Int,
+             actionName: String,
+         ): Result<Unit> {
+             val service =
+                 McpAccessibilityService.instance
+                     ?: return Result.failure(
+-                        IllegalStateException("Accessibility service is not available"),
+-                    )
+-
+-            val success = service.performGlobalAction(action)
+-            return if (success) {
+-                Log.d(TAG, "Global action '$actionName' succeeded")
+-                Result.success(Unit)
+-            } else {
++                        IllegalStateException(McpAccessibilityService.unavailableReason()),
++                    )
++
++            val navigation = actionName in setOf("pressBack", "pressHome", "pressRecents")
++            val target = if (navigation) runCatching { service.getSelectedDisplayId() }.getOrElse {
++                return Result.failure(it)
++            } else Display.DEFAULT_DISPLAY
++            // The global API has no displayId. Do not dispatch to an unrelated display.
++            val verifyTransition = navigation && target != Display.DEFAULT_DISPLAY
++            val before = if (verifyTransition) {
++                if (service.focusedDisplayForGlobalAction() != target) {
++                    return Result.failure(IllegalStateException(
++                        "Target display $target does not have unique input focus; focus it before using global navigation",
++                    ))
++                }
++                service.globalActionWindowIdentity(target) ?: return Result.failure(
++                    IllegalStateException("Cannot verify target display $target foreground window"),
++                )
++            } else null
++            if (!service.performGlobalAction(action)) {
+                 Log.w(TAG, "Global action '$actionName' failed")
+-                Result.failure(RuntimeException("Global action '$actionName' failed"))
+-            }
++                return Result.failure(RuntimeException("Global action '$actionName' failed"))
++            }
++            if (verifyTransition) {
++                repeat(12) {
++                    delay(100)
++                    if (McpAccessibilityService.instance !== service) {
++                        return Result.failure(IllegalStateException("Service disconnected; action outcome is unknown"))
++                    }
++                    val after = service.globalActionWindowIdentity(target)
++                    if (after != null && after != before) {
++                        service.followVerifiedGlobalAction(target)
++                        Log.d(TAG, "Global action '$actionName' changed target display $target")
++                        return Result.success(Unit)
++                    }
++                }
++                return Result.failure(IllegalStateException(
++                    "Global action accepted, but display $target transition is unconfirmed; inspect the screen before retrying",
++                ))
++            }
++            Log.d(TAG, "Global action '$actionName' succeeded")
++            return Result.success(Unit)
+         }
+ 
+         private suspend fun dispatchSingleStrokeGesture(
+@@ -907,7 +939,7 @@
+             val service =
+                 McpAccessibilityService.instance
+                     ?: return Result.failure(
+-                        IllegalStateException("Accessibility service is not available"),
++                        IllegalStateException(McpAccessibilityService.unavailableReason()),
+                     )
+ 
+             val gesture =
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/AccessibilityServiceProviderImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/AccessibilityServiceProviderImpl.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/AccessibilityServiceProviderImpl.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/AccessibilityServiceProviderImpl.kt
+@@ -26,7 +26,7 @@
+ 
+         override fun getScreenInfo(): ScreenInfo =
+             McpAccessibilityService.instance?.getScreenInfo()
+-                ?: throw McpToolException.PermissionDenied("Accessibility service not available")
++                ?: throw McpToolException.PermissionDenied(McpAccessibilityService.unavailableReason())
+ 
+         override fun isReady(): Boolean = McpAccessibilityService.instance?.isReady() == true
+ 
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/NodeActionTools.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/NodeActionTools.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/NodeActionTools.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/NodeActionTools.kt
+@@ -8,6 +8,7 @@
+ import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
+ import com.danielealbano.androidremotecontrolmcp.privacy.PlaceholderSubstitutor
+ import com.danielealbano.androidremotecontrolmcp.privacy.PrivacyToolGate
++import com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityNodeCache
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityNodeData
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityServiceProvider
+@@ -724,7 +725,7 @@
+             val container = "The scrollable container '$containerId' of node '${tracked.originalNodeId}'"
+             return when {
+                 e is IllegalStateException && e.message?.contains("not available") == true -> {
+-                    McpToolException.PermissionDenied(e.message ?: "Accessibility service not available")
++                    McpToolException.PermissionDenied(e.message ?: McpAccessibilityService.unavailableReason())
+                 }
+ 
+                 e is IllegalStateException -> {
+@@ -1101,8 +1102,7 @@
+ ): FreshRead {
+     if (!accessibilityServiceProvider.isReady()) {
+         throw McpToolException.PermissionDenied(
+-            "Accessibility service not enabled or not ready. " +
+-                "Please enable it in Android Settings > Accessibility.",
++            McpAccessibilityService.unavailableReason(),
+         )
+     }
+ 
+@@ -1335,7 +1335,7 @@
+         is IllegalStateException -> {
+             if (exception.message?.contains("not available") == true) {
+                 throw McpToolException.PermissionDenied(
+-                    exception.message ?: "Accessibility service not available",
++                    exception.message ?: McpAccessibilityService.unavailableReason(),
+                 )
+             }
+             throw McpToolException.ActionFailed(
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt
+@@ -7,6 +7,7 @@
+ import com.danielealbano.androidremotecontrolmcp.data.model.ToolPermissionsConfig
+ import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
+ import com.danielealbano.androidremotecontrolmcp.privacy.PrivacyToolGate
++import com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityNodeCache
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityNodeData
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityServiceProvider
+@@ -214,8 +215,7 @@
+         ): CallToolResult {
+             if (!screenCaptureProvider.isScreenCaptureAvailable()) {
+                 throw McpToolException.PermissionDenied(
+-                    "Screen capture not available. Please enable the accessibility " +
+-                        "service in Android Settings.",
++                    "Screen capture not available. " + McpAccessibilityService.unavailableReason(),
+                 )
+             }
+ 
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/SystemActionTools.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/SystemActionTools.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/SystemActionTools.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/SystemActionTools.kt
+@@ -4,6 +4,7 @@
+ 
+ import com.danielealbano.androidremotecontrolmcp.data.model.ToolPermissionsConfig
+ import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
++import com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityServiceProvider
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.ActionExecutor
+ import io.modelcontextprotocol.kotlin.sdk.server.Server
+@@ -30,7 +31,7 @@
+ ): CallToolResult {
+     if (!accessibilityServiceProvider.isReady()) {
+         throw McpToolException.PermissionDenied(
+-            "Accessibility service not enabled. Please enable it in Android Settings > Accessibility.",
++            McpAccessibilityService.unavailableReason(),
+         )
+     }
+ 
+@@ -312,7 +313,7 @@
+         suspend fun execute(arguments: JsonObject?): CallToolResult {
+             if (!accessibilityServiceProvider.isReady()) {
+                 throw McpToolException.PermissionDenied(
+-                    "Accessibility service not enabled. Please enable it in Android Settings > Accessibility.",
++                    McpAccessibilityService.unavailableReason(),
+                 )
+             }
+ 
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/TextInputTools.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/TextInputTools.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/TextInputTools.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/TextInputTools.kt
+@@ -10,6 +10,7 @@
+ import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
+ import com.danielealbano.androidremotecontrolmcp.privacy.PlaceholderSubstitutor
+ import com.danielealbano.androidremotecontrolmcp.privacy.PrivacyToolGate
++import com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityNodeCache
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityNodeData
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityServiceProvider
+@@ -1570,7 +1571,7 @@
+ private fun findFocusedEditableNodeLocked(accessibilityServiceProvider: AccessibilityServiceProvider): AccessibilityNodeInfo? {
+     if (!accessibilityServiceProvider.isReady()) {
+         throw McpToolException.PermissionDenied(
+-            "Accessibility service is not enabled",
++            McpAccessibilityService.unavailableReason(),
+         )
+     }
+ 
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/UtilityTools.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/UtilityTools.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/UtilityTools.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/UtilityTools.kt
+@@ -9,6 +9,7 @@
+ import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
+ import com.danielealbano.androidremotecontrolmcp.privacy.PlaceholderSubstitutor
+ import com.danielealbano.androidremotecontrolmcp.privacy.PrivacyToolGate
++import com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityNodeCache
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityServiceProvider
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityTreeLock
+@@ -50,7 +51,7 @@
+             val context =
+                 accessibilityServiceProvider.getContext()
+                     ?: throw McpToolException.PermissionDenied(
+-                        "Accessibility service is not enabled",
++                        McpAccessibilityService.unavailableReason(),
+                     )
+ 
+             return try {
+@@ -134,7 +135,7 @@
+             val context =
+                 accessibilityServiceProvider.getContext()
+                     ?: throw McpToolException.PermissionDenied(
+-                        "Accessibility service is not enabled",
++                        McpAccessibilityService.unavailableReason(),
+                     )
+ 
+             return try {
+@@ -399,8 +400,7 @@
+ ): Boolean {
+     if (!accessibilityServiceProvider.isReady()) {
+         throw McpToolException.PermissionDenied(
+-            "Accessibility service not enabled or not ready. " +
+-                "Please enable it in Android Settings > Accessibility.",
++            McpAccessibilityService.unavailableReason(),
+         )
+     }
+ 
+@@ -612,8 +612,7 @@
+         private fun generateCurrentFingerprintLocked(): IntArray {
+             if (!accessibilityServiceProvider.isReady()) {
+                 throw McpToolException.PermissionDenied(
+-                    "Accessibility service not enabled or not ready. " +
+-                        "Please enable it in Android Settings > Accessibility.",
++                    McpAccessibilityService.unavailableReason(),
+                 )
+             }
+ 
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -585,4 +585,11 @@
+     <string name="arc_update_install_completed">Update installation completed.</string>
+     <string name="arc_update_install_status">App update</string>
+     <string name="arc_update_open_confirmation">Open confirmation</string>
++    <string name="permission_manage">Settings</string>
++    <string name="permission_not_granted">Not granted</string>
++    <string name="permission_accessibility_required">Permission required</string>
++    <string name="permission_accessibility_ready">Service ready</string>
++    <string name="permission_accessibility_connecting">Service connecting</string>
++    <string name="permission_accessibility_disconnected">Permission enabled; service connection required</string>
++    <string name="permission_accessibility_failed">Accessibility service error</string>
+ </resources>
+diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
+--- a/app/src/main/res/values-ko/strings.xml
++++ b/app/src/main/res/values-ko/strings.xml
+@@ -527,4 +527,11 @@
+     <string name="arc_update_install_completed">업데이트 설치가 완료되었습니다.</string>
+     <string name="arc_update_install_status">앱 업데이트</string>
+     <string name="arc_update_open_confirmation">설치 확인 열기</string>
++    <string name="permission_manage">설정</string>
++    <string name="permission_not_granted">미허용</string>
++    <string name="permission_accessibility_required">권한 필요</string>
++    <string name="permission_accessibility_ready">정상 작동</string>
++    <string name="permission_accessibility_connecting">서비스 연결 중</string>
++    <string name="permission_accessibility_disconnected">권한 허용됨 · 서비스 연결 필요</string>
++    <string name="permission_accessibility_failed">접근성 서비스 오류</string>
+ </resources>
+\ No newline at end of file
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/ActionExecutorImplTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/ActionExecutorImplTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/ActionExecutorImplTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/ActionExecutorImplTest.kt
+@@ -228,6 +228,43 @@
+             }
+ 
+         @Test
++        fun recentsRejectsWrongDisplayFocus() =
++            runTest {
++                setServiceInstance(mockService)
++                every { mockService.getSelectedDisplayId() } returns 4
++                every { mockService.focusedDisplayForGlobalAction() } returns 0
++                assertTrue(executor.pressRecents().isFailure)
++                verify(exactly = 0) { mockService.performGlobalAction(any()) }
++            }
++
++        @Test
++        fun recentsDoesNotReportUnchangedDisplayAsSuccess() =
++            runTest {
++                setServiceInstance(mockService)
++                every { mockService.getSelectedDisplayId() } returns 4
++                every { mockService.focusedDisplayForGlobalAction() } returns 4
++                every { mockService.globalActionWindowIdentity(4) } returns "before"
++                every { mockService.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS) } returns true
++                val result = executor.pressRecents()
++                assertTrue(result.isFailure)
++                assertTrue(result.exceptionOrNull()?.message?.contains("unconfirmed") == true)
++                verify(exactly = 1) { mockService.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS) }
++                verify(exactly = 0) { mockService.followVerifiedGlobalAction(any()) }
++            }
++
++        @Test
++        fun recentsRecognizesVerifiedDisplayTransition() =
++            runTest {
++                setServiceInstance(mockService)
++                every { mockService.getSelectedDisplayId() } returns 4
++                every { mockService.focusedDisplayForGlobalAction() } returns 4
++                every { mockService.globalActionWindowIdentity(4) } returnsMany listOf("before", "after")
++                every { mockService.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS) } returns true
++                assertTrue(executor.pressRecents().isSuccess)
++                verify(exactly = 1) { mockService.followVerifiedGlobalAction(4) }
++            }
++
++        @Test
+         @DisplayName("global action returns failure when performGlobalAction returns false")
+         fun globalActionReturnsFailureWhenActionFails() =
+             runTest {
