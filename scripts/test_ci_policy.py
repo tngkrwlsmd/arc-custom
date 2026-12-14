@@ -32,7 +32,7 @@ class PolicyTest(unittest.TestCase):
             with patch("ci_policy.ROOT", root), patch("ci_policy.prior_file", return_value=""):
                 self.assertFalse(tunnel_changed("previous"))
     def test_new_patch_tunnel_changes_gate_live_checks(self):
-        for name in ("accessibility-control", "navigation-verification", "host-navigation-sync", "portable-regression", "update-install-notification"):
+        for name in ("accessibility-control", "navigation-verification", "host-navigation-sync", "portable-regression", "update-install-notification", "privacy-model-migration"):
             with self.subTest(name=name), TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "patches").mkdir()
