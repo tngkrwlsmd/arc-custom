@@ -454,7 +454,7 @@ index 3f262d37d32f84fd35e991cc55b8d6261e058c45..609d7b7767e39232a0db2d9bd27ee599
  }
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..c4ef8bc93d89d4175ac0bd32d47e833a546db8dc
+index 0000000000000000000000000000000000000000..b1f984766b2a45fdb5a2410fd3aa224445a1d036
 --- /dev/null
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
 @@ -0,0 +1,569 @@
@@ -816,7 +816,7 @@ index 0000000000000000000000000000000000000000..c4ef8bc93d89d4175ac0bd32d47e833a
 +        if (_removing.value) _status.value = "등록 해제 대기"
 +        checkRemoval(c)
 +        if (_removing.value) return
-+        if (socket == null && activeTools == null) _status.value = if (_registered.value) "등록됨 · 서버 시작 필요" else "미등록"
++        if (socket == null && activeTools == null) _status.value = if (_registered.value) "제어 활성화 필요" else "미등록"
 +    }
 +    suspend fun enroll(c: Context, input: String): Boolean = withContext(Dispatchers.IO) {
 +        val code = input.trim()
@@ -870,7 +870,7 @@ index 0000000000000000000000000000000000000000..c4ef8bc93d89d4175ac0bd32d47e833a
 +        stopConnection()
 +        activeTools = null
 +        context = null
-+        _status.value = if (_registered.value) "등록됨 · 서버 중지" else "미등록"
++        _status.value = if (_removing.value) "등록 해제 대기" else if (_registered.value) "제어 비활성화됨" else "미등록"
 +    }
 +    private fun stopConnection() {
 +        generation++
@@ -1143,7 +1143,7 @@ index 0000000000000000000000000000000000000000..c758debe8cab60c4a959c0419ad5a5ad
 +    }
 +}
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
-index 6f32a87c765ab09fbc47a5ad38ac4a8c9819f68e..4d89a38944a5a7e17c1039c11bf105d004a5b81c 100644
+index 6f32a87c765ab09fbc47a5ad38ac4a8c9819f68e..211ecba2e9ed149a92ed7f350a214480328354df 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
 @@ -55,6 +55,7 @@ import kotlinx.coroutines.ensureActive
@@ -1354,13 +1354,25 @@ index 6f32a87c765ab09fbc47a5ad38ac4a8c9819f68e..4d89a38944a5a7e17c1039c11bf105d0
          Log.i(TAG, "McpServerService destroyed")
  
          super.onDestroy()
-@@ -462,12 +514,21 @@ class McpServerService : Service() {
-             .setContentTitle(getString(R.string.notification_mcp_server_title))
+@@ -449,6 +501,7 @@ class McpServerService : Service() {
+     }
+ 
+     private fun createNotification(): Notification {
++        val relayOnly = ControlPreferences.readMode(this) == ControlMode.RELAY
+         val pendingIntent =
+             PendingIntent.getActivity(
+                 this,
+@@ -459,15 +512,24 @@ class McpServerService : Service() {
+ 
+         return NotificationCompat
+             .Builder(this, McpApplication.MCP_SERVER_CHANNEL_ID)
+-            .setContentTitle(getString(R.string.notification_mcp_server_title))
++            .setContentTitle(getString(if (relayOnly) R.string.arc_control_notification else R.string.notification_mcp_server_title))
              .setSmallIcon(R.drawable.ic_notification)
              .setContentIntent(pendingIntent)
 +            .addAction(
 +                R.drawable.ic_notification,
-+                getString(R.string.arc_control_disable),
++                getString(if (relayOnly) R.string.arc_control_disable else R.string.server_action_stop),
 +                PendingIntent.getService(
 +                    this, 1, Intent(this, McpServerService::class.java).apply { action = ACTION_STOP },
 +                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -1376,7 +1388,7 @@ index 6f32a87c765ab09fbc47a5ad38ac4a8c9819f68e..4d89a38944a5a7e17c1039c11bf105d0
          const val ACTION_START = "com.danielealbano.androidremotecontrolmcp.ACTION_START_MCP_SERVER"
          const val ACTION_STOP = "com.danielealbano.androidremotecontrolmcp.ACTION_STOP_MCP_SERVER"
          const val NOTIFICATION_ID = 1001
-@@ -524,7 +585,7 @@ internal fun fallbackBaseUrl(
+@@ -524,7 +586,7 @@ internal fun fallbackBaseUrl(
  internal fun serverStatusLogMessage(status: ServerStatus): String =
      when (status) {
          ServerStatus.Starting -> "Server starting"
@@ -1867,6 +1879,264 @@ index 5594fff290b9d4031e2f8f30005517a9ebf16550..42286043272b0b3a5b2be29b6bae7247
              internal val TUNNEL_URL_REGEX =
                  Regex("https://[-a-zA-Z0-9]+\\.trycloudflare\\.com")
              internal const val SHUTDOWN_TIMEOUT_MS = 5_000L
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/GithubUpdateInstaller.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/GithubUpdateInstaller.kt
+index 45f598a55347e71479fb8c000a71dfa48ca6df4a..e4a61b2cbb42e1c07dd0a5e32a9024d7ca777874 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/GithubUpdateInstaller.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/GithubUpdateInstaller.kt
+@@ -37,6 +37,7 @@ class GithubUpdateInstaller
+     @Inject
+     constructor(
+         @ApplicationContext private val context: Context,
++        private val tracker: UpdateInstallTracker,
+     ) {
+         suspend fun downloadAndInstall(versionName: String): UpdateInstallResult =
+             withContext(Dispatchers.IO) {
+@@ -51,6 +52,7 @@ class GithubUpdateInstaller
+                 val apk = downloadAsset(asset, token)
+                 try {
+                     verifyApk(apk, versionName, asset.versionCode)
++                    tracker.preparingInstall()
+                     commitInstall(apk)
+                     UpdateInstallResult.ConfirmationRequested
+                 } finally {
+@@ -108,6 +110,7 @@ class GithubUpdateInstaller
+             temporary.delete()
+             destination.delete()
+             try {
++                tracker.download(0L, asset.size)
+                 val response = openAssetResponse(asset.id, token)
+                 val digest = MessageDigest.getInstance("SHA-256")
+                 var total = 0L
+@@ -126,10 +129,12 @@ class GithubUpdateInstaller
+                                 }
+                                 digest.update(buffer, 0, count)
+                                 output.write(buffer, 0, count)
++                                tracker.download(total, asset.size)
+                             }
+                         }
+                     }
+                 }
++                tracker.verifying()
+                 if (total != asset.size) throw IOException("APK size mismatch")
+                 val actual = digest.digest().toHex()
+                 if (actual != asset.digest.removePrefix("sha256:").lowercase()) {
+@@ -208,6 +213,7 @@ class GithubUpdateInstaller
+             }
+             val sessionId = installer.createSession(params)
+             try {
++                tracker.registerSession(sessionId)
+                 installer.openSession(sessionId).use { session ->
+                     apk.inputStream().use { input ->
+                         session.openWrite("base.apk", 0, apk.length()).use { output ->
+@@ -217,6 +223,7 @@ class GithubUpdateInstaller
+                     }
+                     val statusIntent = Intent(context, UpdateInstallReceiver::class.java).apply {
+                         action = UpdateInstallReceiver.ACTION_INSTALL_STATUS
++                        putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
+                     }
+                     val statusPendingIntent = PendingIntent.getBroadcast(
+                         context,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallReceiver.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallReceiver.kt
+index 245b3b0a6439dfbf34ed5b4cc9d59f62d0559503..82c1816d8dac99ea8310c18d268347a2637f02e7 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallReceiver.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallReceiver.kt
+@@ -6,10 +6,17 @@ import android.content.Intent
+ import android.content.pm.PackageInstaller
+ import android.os.Build
+ import com.danielealbano.androidremotecontrolmcp.utils.Logger
++import dagger.hilt.android.AndroidEntryPoint
++import javax.inject.Inject
+ 
+ /** Handles Android's mandatory install-confirmation handoff for a normal, non-privileged app. */
++@AndroidEntryPoint
+ class UpdateInstallReceiver : BroadcastReceiver() {
++    @Inject lateinit var tracker: UpdateInstallTracker
++
+     override fun onReceive(context: Context, intent: Intent) {
++        if (intent.action != ACTION_INSTALL_STATUS) return
++        val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                 @Suppress("DEPRECATION")
+@@ -20,12 +27,26 @@ class UpdateInstallReceiver : BroadcastReceiver() {
+                 }
+                 confirmation?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                 if (confirmation != null) {
++                    tracker.pending(sessionId, confirmation)
+                     runCatching { context.startActivity(confirmation) }
+                         .onFailure { Logger.w(TAG, "Could not open Android install confirmation") }
++                } else {
++                    tracker.installerFinished(sessionId, UpdateInstallUiState.Failed)
++                    Logger.w(TAG, "Android install confirmation was missing")
+                 }
+             }
+-            PackageInstaller.STATUS_SUCCESS -> Logger.i(TAG, "ARC update installation completed")
+-            else -> Logger.w(TAG, "Android package installer did not complete the ARC update")
++            PackageInstaller.STATUS_SUCCESS -> {
++                tracker.installerFinished(sessionId, UpdateInstallUiState.Completed)
++                Logger.i(TAG, "ARC update installation completed")
++            }
++            PackageInstaller.STATUS_FAILURE_ABORTED -> {
++                tracker.installerFinished(sessionId, UpdateInstallUiState.Cancelled)
++                Logger.i(TAG, "ARC update installation cancelled")
++            }
++            else -> {
++                tracker.installerFinished(sessionId, UpdateInstallUiState.Failed)
++                Logger.w(TAG, "Android package installer did not complete the ARC update")
++            }
+         }
+     }
+ 
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTracker.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTracker.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..298bdccddde1991e17e23c1b7a287e01af35f78d
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTracker.kt
+@@ -0,0 +1,144 @@
++package com.danielealbano.androidremotecontrolmcp.services.update
++
++import android.content.Context
++import android.content.Intent
++import com.danielealbano.androidremotecontrolmcp.utils.Logger
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import javax.inject.Inject
++import javax.inject.Singleton
++
++sealed interface UpdateInstallUiState {
++    data object Idle : UpdateInstallUiState
++    data object Preparing : UpdateInstallUiState
++    data class Downloading(val percent: Int) : UpdateInstallUiState
++    data object Verifying : UpdateInstallUiState
++    data object PreparingInstall : UpdateInstallUiState
++    data class AwaitingConfirmation(val canOpen: Boolean = false) : UpdateInstallUiState
++    data object PermissionRequired : UpdateInstallUiState
++    data object Failed : UpdateInstallUiState
++    data object Cancelled : UpdateInstallUiState
++    data object Completed : UpdateInstallUiState
++
++    val busy: Boolean
++        get() = this is Preparing || this is Downloading || this is Verifying ||
++            this is PreparingInstall || this is AwaitingConfirmation
++}
++
++/** One app-wide install operation; callbacks from another session cannot overwrite it. */
++@Singleton
++class UpdateInstallTracker @Inject constructor() {
++    private val _state = MutableStateFlow<UpdateInstallUiState>(UpdateInstallUiState.Idle)
++    val state = _state.asStateFlow()
++    private var sessionId: Int? = null
++    private var confirmation: Intent? = null
++    private var requestInFlight = false
++    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
++
++    /** Keep the operation alive when the Activity or its ViewModel is recreated. */
++    @Synchronized
++    fun startInstall(installer: GithubUpdateInstaller, versionName: String) {
++        if (!begin()) return
++        requestInFlight = true
++        scope.launch {
++            try {
++                requestCompleted(installer.downloadAndInstall(versionName))
++            } catch (e: CancellationException) {
++                if (state.value !is UpdateInstallUiState.AwaitingConfirmation) failed()
++                throw e
++            } catch (_: Exception) {
++                Logger.w("MCP:UpdateInstaller", "Update download or installation failed")
++                failed()
++            } finally {
++                synchronized(this@UpdateInstallTracker) { requestInFlight = false }
++            }
++        }
++    }
++
++    @Synchronized
++    fun begin(): Boolean {
++        if (_state.value.busy || requestInFlight) return false
++        sessionId = null
++        confirmation = null
++        _state.value = UpdateInstallUiState.Preparing
++        return true
++    }
++
++    @Synchronized
++    fun download(received: Long, total: Long) {
++        require(total > 0 && received in 0..total)
++        val old = _state.value
++        if (old !is UpdateInstallUiState.Preparing && old !is UpdateInstallUiState.Downloading) return
++        val percent = (received * 100 / total).toInt()
++        if (old is UpdateInstallUiState.Downloading && old.percent >= percent) return
++        _state.value = UpdateInstallUiState.Downloading(percent)
++    }
++
++    @Synchronized
++    fun verifying() {
++        if (_state.value is UpdateInstallUiState.Downloading) _state.value = UpdateInstallUiState.Verifying
++    }
++
++    @Synchronized
++    fun preparingInstall() {
++        if (_state.value == UpdateInstallUiState.Verifying) _state.value = UpdateInstallUiState.PreparingInstall
++    }
++
++    @Synchronized
++    fun registerSession(id: Int) {
++        check(id >= 0 && _state.value == UpdateInstallUiState.PreparingInstall && sessionId == null)
++        sessionId = id
++    }
++
++    @Synchronized
++    fun requestCompleted(result: UpdateInstallResult) {
++        when (result) {
++            UpdateInstallResult.PermissionRequired ->
++                if (_state.value == UpdateInstallUiState.Preparing) finish(UpdateInstallUiState.PermissionRequired)
++            UpdateInstallResult.ConfirmationRequested ->
++                if (_state.value == UpdateInstallUiState.PreparingInstall) {
++                    _state.value = UpdateInstallUiState.AwaitingConfirmation()
++                }
++        }
++    }
++
++    @Synchronized
++    fun pending(id: Int, intent: Intent) {
++        if (id < 0 || (sessionId != id && _state.value != UpdateInstallUiState.Idle)) return
++        sessionId = id
++        confirmation = intent
++        _state.value = UpdateInstallUiState.AwaitingConfirmation(canOpen = true)
++    }
++
++    fun openConfirmation(context: Context) {
++        val intent = synchronized(this) { confirmation } ?: return
++        context.startActivity(intent)
++    }
++
++    @Synchronized
++    fun installerFinished(id: Int, result: UpdateInstallUiState) {
++        require(!result.busy)
++        if (id >= 0 && id == sessionId) finish(result)
++    }
++
++    @Synchronized
++    fun failed() {
++        if (_state.value.busy) finish(UpdateInstallUiState.Failed)
++    }
++
++    @Synchronized
++    fun dismiss() {
++        if (!_state.value.busy) finish(UpdateInstallUiState.Idle)
++    }
++
++    private fun finish(result: UpdateInstallUiState) {
++        sessionId = null
++        confirmation = null
++        _state.value = result
++    }
++}
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt
 index 6712af207c09da55e57fbfb074d545df952620b8..98ac4feb8431c986c20660d16e8710d634eea577 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt
@@ -1882,26 +2152,36 @@ index 6712af207c09da55e57fbfb074d545df952620b8..98ac4feb8431c986c20660d16e8710d6
          // The device's addresses may have changed meanwhile (the Specific IP must be one of them)
          viewModel.refreshListenerCheck()
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCard.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCard.kt
-index f1960212c32164351f30f6b31c0bd3218ed083e9..ebafe51ebbd17e5bda1f0e6cb5ad0d3e64ff1287 100644
+index f1960212c32164351f30f6b31c0bd3218ed083e9..f162507e21b630d01be3c75896ea69375f59e5e0 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCard.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCard.kt
-@@ -57,6 +57,7 @@ fun ServerStatusCard(
+@@ -57,6 +57,8 @@ fun ServerStatusCard(
      mcpStartBlockedMessage: String? = null,
      channelStatusKnown: Boolean = true,
      mcpBusy: Boolean = false,
 +    controlActions: Boolean = false,
++    relayConnectionStatus: String? = null,
  ) {
      ElevatedCard(
          modifier = modifier.fillMaxWidth(),
-@@ -73,14 +74,15 @@ fun ServerStatusCard(
+@@ -73,18 +75,26 @@ fun ServerStatusCard(
  
              // MCP Server row
              ServiceRow(
 -                label = stringResource(R.string.server_service_mcp),
-+                label = stringResource(if (controlActions) R.string.arc_control_label else R.string.server_service_mcp),
-                 statusText = serverStatusToText(serverStatus),
-                 statusColor = serverStatusToColor(serverStatus, isSystemInDarkTheme()),
+-                statusText = serverStatusToText(serverStatus),
+-                statusColor = serverStatusToColor(serverStatus, isSystemInDarkTheme()),
 -                running = serverStatus is ServerStatus.Running,
++                label = stringResource(controlServiceLabel(controlActions)),
++                statusText = serverStatusToText(serverStatus, controlActions, relayConnectionStatus),
++                statusColor = serverStatusToColor(
++                    if (controlActions && serverStatus is ServerStatus.Running && relayConnectionStatus != "온라인") {
++                        ServerStatus.Starting
++                    } else {
++                        serverStatus
++                    },
++                    isSystemInDarkTheme(),
++                ),
 +                running = serverStatus is ServerStatus.Running || serverStatus is ServerStatus.Starting,
                  transientStatus = serverStatus is ServerStatus.Starting || serverStatus is ServerStatus.Stopping,
                  buttonEnabled = mcpStartStopButtonEnabled(serverStatus, startEnabled, mcpStartBlockedMessage != null),
@@ -1912,7 +2192,12 @@ index f1960212c32164351f30f6b31c0bd3218ed083e9..ebafe51ebbd17e5bda1f0e6cb5ad0d3e
              )
              if (mcpStartBlockedVisible(serverStatus, mcpStartBlockedMessage)) {
                  Text(
-@@ -117,7 +119,7 @@ internal fun mcpStartStopButtonEnabled(
+-                    text = stringResource(R.string.server_start_blocked, mcpStartBlockedMessage.orEmpty()),
++                    text = stringResource(if (controlActions) R.string.arc_control_start_blocked else R.string.server_start_blocked, mcpStartBlockedMessage.orEmpty()),
+                     style = MaterialTheme.typography.bodySmall,
+                     color = MaterialTheme.colorScheme.error,
+                 )
+@@ -117,7 +127,7 @@ internal fun mcpStartStopButtonEnabled(
      startBlocked: Boolean = false,
  ): Boolean =
      when (status) {
@@ -1921,7 +2206,7 @@ index f1960212c32164351f30f6b31c0bd3218ed083e9..ebafe51ebbd17e5bda1f0e6cb5ad0d3e
          is ServerStatus.Stopped, is ServerStatus.Error -> startEnabled && !startBlocked
          else -> false
      }
-@@ -148,6 +150,7 @@ private fun ServiceRow(
+@@ -148,10 +158,18 @@ private fun ServiceRow(
      buttonEnabled: Boolean,
      onButtonClick: () -> Unit,
      busy: Boolean = false,
@@ -1929,27 +2214,202 @@ index f1960212c32164351f30f6b31c0bd3218ed083e9..ebafe51ebbd17e5bda1f0e6cb5ad0d3e
  ) {
      // Spoken: the action and the service ("Stop MCP Server"); the service and its status as one ("MCP Server, Running")
      val buttonDescription =
-@@ -216,7 +219,13 @@ private fun ServiceRow(
+-        stringResource(if (running) R.string.server_service_stop else R.string.server_service_start, label)
++        stringResource(
++            if (controlActions) {
++                if (running) R.string.arc_control_service_disable else R.string.arc_control_service_enable
++            } else {
++                if (running) R.string.server_service_stop else R.string.server_service_start
++            },
++            label,
++        )
+     val statusDescription = stringResource(R.string.server_service_status, label, statusText)
+     val announceChanges = rememberChangedSinceShown(statusDescription, ready = statusKnown)
+     val animatedColor by animateColorAsState(
+@@ -216,22 +234,43 @@ private fun ServiceRow(
              }
              // On the text: the button reads its content, and the description replaces the bare "Stop"
              Text(
 -                text = stringResource(if (running) R.string.server_action_stop else R.string.server_action_start),
-+                text = stringResource(
-+                    if (controlActions) {
-+                        if (running) R.string.arc_control_disable else R.string.arc_control_enable
-+                    } else {
-+                        if (running) R.string.server_action_stop else R.string.server_action_start
-+                    },
-+                ),
++                text = stringResource(controlActionLabel(controlActions, running)),
                  modifier = Modifier.semantics { contentDescription = buttonDescription },
              )
          }
+     }
+ }
+ 
+-@Composable
+-private fun serverStatusToText(status: ServerStatus): String =
++internal fun controlServiceLabel(relayOnly: Boolean): Int =
++    if (relayOnly) R.string.arc_control_label else R.string.server_service_mcp
++
++internal fun controlActionLabel(relayOnly: Boolean, running: Boolean): Int =
++    if (relayOnly) {
++        if (running) R.string.arc_control_disable else R.string.arc_control_enable
++    } else {
++        if (running) R.string.server_action_stop else R.string.server_action_start
++    }
++
++internal fun controlStatusLabel(status: ServerStatus, relayOnly: Boolean): Int =
+     when (status) {
+-        is ServerStatus.Running -> stringResource(R.string.server_status_running)
+-        is ServerStatus.Stopped -> stringResource(R.string.server_status_stopped)
+-        is ServerStatus.Starting -> stringResource(R.string.server_status_starting)
+-        is ServerStatus.Stopping -> stringResource(R.string.server_status_stopping)
+-        is ServerStatus.Error -> stringResource(R.string.server_status_error, status.message)
++        is ServerStatus.Running -> if (relayOnly) R.string.arc_control_active else R.string.server_status_running
++        is ServerStatus.Stopped -> if (relayOnly) R.string.arc_control_inactive else R.string.server_status_stopped
++        is ServerStatus.Starting -> if (relayOnly) R.string.arc_control_enabling else R.string.server_status_starting
++        is ServerStatus.Stopping -> if (relayOnly) R.string.arc_control_disabling else R.string.server_status_stopping
++        is ServerStatus.Error -> R.string.server_status_error
++    }
++
++@Composable
++private fun serverStatusToText(status: ServerStatus, relayOnly: Boolean, relayConnectionStatus: String?): String {
++    val label = controlStatusLabel(status, relayOnly)
++    if (status is ServerStatus.Error) return stringResource(label, status.message)
++    val base = stringResource(label)
++    return if (relayOnly && status is ServerStatus.Running && !relayConnectionStatus.isNullOrBlank()) {
++        "$base · $relayConnectionStatus"
++    } else {
++        base
+     }
++}
+ 
+ private fun serverStatusToColor(
+     status: ServerStatus,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/UpdateInstallProgressCard.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/UpdateInstallProgressCard.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..c366de69589ec3d6d7edc772b2c5d223f428826e
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/UpdateInstallProgressCard.kt
+@@ -0,0 +1,64 @@
++@file:Suppress("FunctionNaming")
++
++package com.danielealbano.androidremotecontrolmcp.ui.components
++
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.statusBarsPadding
++import androidx.compose.material3.ElevatedCard
++import androidx.compose.material3.LinearProgressIndicator
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.unit.dp
++import com.danielealbano.androidremotecontrolmcp.R
++import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallUiState
++
++@Composable
++fun UpdateInstallProgressCard(
++    state: UpdateInstallUiState,
++    onOpenConfirmation: () -> Unit,
++    onDismiss: () -> Unit,
++) {
++    val message = when (state) {
++        UpdateInstallUiState.Idle -> return
++        UpdateInstallUiState.Preparing -> stringResource(R.string.arc_update_preparing)
++        is UpdateInstallUiState.Downloading -> stringResource(R.string.arc_update_download_percent, state.percent)
++        UpdateInstallUiState.Verifying -> stringResource(R.string.arc_update_verifying)
++        UpdateInstallUiState.PreparingInstall -> stringResource(R.string.arc_update_preparing_install)
++        is UpdateInstallUiState.AwaitingConfirmation -> stringResource(R.string.arc_update_waiting_android)
++        UpdateInstallUiState.PermissionRequired -> stringResource(R.string.arc_update_permission_required)
++        UpdateInstallUiState.Failed -> stringResource(R.string.arc_update_install_failed)
++        UpdateInstallUiState.Cancelled -> stringResource(R.string.arc_update_install_cancelled)
++        UpdateInstallUiState.Completed -> stringResource(R.string.arc_update_install_completed)
++    }
++    ElevatedCard(Modifier.fillMaxWidth().statusBarsPadding()) {
++        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
++            Row(verticalAlignment = Alignment.CenterVertically) {
++                Column(Modifier.weight(1f)) {
++                    Text(stringResource(R.string.arc_update_install_status), style = MaterialTheme.typography.titleSmall)
++                    Text(message, style = MaterialTheme.typography.bodyMedium,
++                        color = if (state == UpdateInstallUiState.Failed) MaterialTheme.colorScheme.error
++                        else MaterialTheme.colorScheme.onSurfaceVariant)
++                }
++                if (state is UpdateInstallUiState.AwaitingConfirmation && state.canOpen) {
++                    TextButton(onClick = onOpenConfirmation) { Text(stringResource(R.string.arc_update_open_confirmation)) }
++                } else if (!state.busy) {
++                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.arc_access_close)) }
++                }
++            }
++            if (state is UpdateInstallUiState.Downloading) {
++                LinearProgressIndicator(progress = { state.percent / 100f },
++                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
++            } else if (state.busy && state !is UpdateInstallUiState.AwaitingConfirmation) {
++                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
++            }
++        }
++    }
++}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/AboutScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/AboutScreen.kt
+index 58569700e489a447391e7566ec7cc80868ceac75..818633fdfc95c11c21136445ed9537e3b970b0a9 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/AboutScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/AboutScreen.kt
+@@ -92,7 +92,7 @@ import com.danielealbano.androidremotecontrolmcp.services.update.ReleaseAccessMa
+ import com.danielealbano.androidremotecontrolmcp.services.update.ReleaseAccessState
+ import com.danielealbano.androidremotecontrolmcp.services.update.ReleaseAccessStatus
+ import kotlinx.coroutines.launch
+-import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.UpdateInstallUiState
++import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallUiState
+ import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.UpdateViewModel
+ 
+ @OptIn(ExperimentalMaterial3Api::class)
+@@ -414,9 +414,9 @@ private fun UpdateSettingsSection(
+                         viewModel.installUpdate(updateToInstall)
+                     }
+                 },
+-                enabled = installState != UpdateInstallUiState.Downloading,
++                enabled = !installState.busy,
+             ) {
+-                if (installState == UpdateInstallUiState.Downloading) {
++                if (installState.busy) {
+                     CircularProgressIndicator(
+                         modifier = Modifier.size(18.dp),
+                         color = LocalContentColor.current,
+@@ -435,29 +435,7 @@ private fun UpdateSettingsSection(
+                 }
+             }
+         }
+-        when (installState) {
+-            UpdateInstallUiState.Downloading -> Text(
+-                stringResource(R.string.arc_update_downloading),
+-                style = MaterialTheme.typography.bodyMedium,
+-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+-            )
+-            UpdateInstallUiState.PermissionRequired -> Text(
+-                stringResource(R.string.arc_update_permission_required),
+-                style = MaterialTheme.typography.bodyMedium,
+-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+-            )
+-            UpdateInstallUiState.AwaitingConfirmation -> Text(
+-                stringResource(R.string.arc_update_awaiting_confirmation),
+-                style = MaterialTheme.typography.bodyMedium,
+-                color = MaterialTheme.colorScheme.primary,
+-            )
+-            UpdateInstallUiState.Failed -> Text(
+-                stringResource(R.string.arc_update_failed),
+-                style = MaterialTheme.typography.bodyMedium,
+-                color = MaterialTheme.colorScheme.error,
+-            )
+-            UpdateInstallUiState.Idle -> Unit
+-        }
++
+     }
+ 
+     Spacer(Modifier.height(8.dp))
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/BrcReverseCard.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/BrcReverseCard.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..abeb11d22dfdc4864f7928c1d25e0c74c81d3bc1
+index 0000000000000000000000000000000000000000..24c364a3aeb8ca630201741f391a6b45e4483f4c
 --- /dev/null
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/BrcReverseCard.kt
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,143 @@
 +package com.danielealbano.androidremotecontrolmcp.ui.screens
 +
 +import androidx.compose.foundation.layout.Arrangement
@@ -1975,6 +2435,8 @@ index 0000000000000000000000000000000000000000..abeb11d22dfdc4864f7928c1d25e0c74
 +import androidx.compose.ui.Modifier
 +import androidx.compose.ui.platform.LocalContext
 +import androidx.compose.ui.platform.LocalUriHandler
++import androidx.compose.ui.res.stringResource
++import com.danielealbano.androidremotecontrolmcp.R
 +import androidx.compose.ui.text.input.PasswordVisualTransformation
 +import androidx.compose.ui.unit.dp
 +import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -2000,13 +2462,23 @@ index 0000000000000000000000000000000000000000..abeb11d22dfdc4864f7928c1d25e0c74
 +        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
 +            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
 +                verticalAlignment = Alignment.CenterVertically) {
-+                Text("ARC Relay 연결 (선택)", style = MaterialTheme.typography.titleMedium,
++                Text(stringResource(R.string.arc_registration_title), style = MaterialTheme.typography.titleMedium,
 +                    modifier = Modifier.weight(1f))
-+                Text(if (registered) if (status == "온라인") "온라인" else "등록됨" else "미등록",
++                Text(
++                    stringResource(
++                        when {
++                            removing -> R.string.arc_registration_removing
++                            registered -> R.string.arc_registration_registered
++                            accountPending -> R.string.arc_registration_pending
++                            else -> R.string.arc_registration_unregistered
++                        },
++                    ),
 +                    style = MaterialTheme.typography.labelMedium,
-+                    color = if (status == "온라인") MaterialTheme.colorScheme.primary
-+                    else MaterialTheme.colorScheme.onSurfaceVariant)
++                    color = if (registered && !removing) MaterialTheme.colorScheme.primary
++                    else MaterialTheme.colorScheme.onSurfaceVariant,
++                )
 +            }
++            Text(stringResource(R.string.arc_registration_info), style = MaterialTheme.typography.bodySmall)
 +            if (removing) {
 +                Text(status, style = MaterialTheme.typography.bodySmall)
 +                Text("서버와 등록 해제를 동기화하는 중입니다. 원격 제어는 중단됩니다.", style = MaterialTheme.typography.bodySmall)
@@ -2065,18 +2537,17 @@ index 0000000000000000000000000000000000000000..abeb11d22dfdc4864f7928c1d25e0c74
 +                                BrcReverseConnection.beginAccount(context.applicationContext)?.let { uriHandler.openUri(it) }
 +                            } finally { busy = false }
 +                        }
-+                    }) { Text("계정 연결") }
-+                    TextButton(enabled = !busy, onClick = { expanded = true }) { Text("등록 코드로 연결") }
++                    }) { Text(stringResource(R.string.arc_registration_account)) }
++                    TextButton(enabled = !busy, onClick = { expanded = true }) { Text(stringResource(R.string.arc_registration_code)) }
 +                }
 +            } else {
-+                if (status != "온라인") Text(status, style = MaterialTheme.typography.bodySmall)
-+                TextButton(onClick = { confirm = true }) { Text("연결 해제") }
++                TextButton(onClick = { confirm = true }) { Text(stringResource(R.string.arc_registration_remove)) }
 +            }
 +        }
 +    }
 +    if (confirm) AlertDialog(
 +        onDismissRequest = { confirm = false },
-+        title = { Text("연결 해제") },
++        title = { Text(stringResource(R.string.arc_registration_remove)) },
 +        text = { Text("서버에 등록 해제를 요청하고 이 앱의 등록 정보를 정리합니다. 연결이 끊겨도 다음 실행에서 이어집니다.") },
 +        confirmButton = { TextButton(onClick = { BrcReverseConnection.forget(context); expanded = false; confirm = false }) { Text("해제") } },
 +        dismissButton = { TextButton(onClick = { confirm = false }) { Text("취소") } },
@@ -2140,8 +2611,62 @@ index 0000000000000000000000000000000000000000..4844e6f0acdda69f5d4e8e75edca2796
 +        }
 +    }
 +}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/MainScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/MainScreen.kt
+index c9595a2cf035428e383a3a16e24cdf40dbdc02ce..181d4d32726a7fa245cb648e616f5d24ec0e6e93 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/MainScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/MainScreen.kt
+@@ -29,6 +29,8 @@ import com.danielealbano.androidremotecontrolmcp.services.update.ReleaseAccessSt
+ import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelRenewalState
+ import com.danielealbano.androidremotecontrolmcp.ui.components.ArcTunnelRenewalDialog
+ import com.danielealbano.androidremotecontrolmcp.ui.components.UpdateAvailableBanner
++import com.danielealbano.androidremotecontrolmcp.ui.components.UpdateInstallProgressCard
++import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallUiState
+ import com.danielealbano.androidremotecontrolmcp.ui.navigation.SettingsRoute
+ import com.danielealbano.androidremotecontrolmcp.ui.navigation.TopLevelRoute
+ import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.ArcTunnelRenewalViewModel
+@@ -50,6 +52,7 @@ fun MainScreen(
+     var selectedTabRoute by rememberSaveable { mutableStateOf(TopLevelRoute.Server.route) }
+     var pendingSettingsRoute by rememberSaveable { mutableStateOf<String?>(null) }
+     val availableUpdate by updateViewModel.availableUpdate.collectAsStateWithLifecycle()
++    val installState by updateViewModel.installState.collectAsStateWithLifecycle()
+     val renewal by arcTunnelRenewalViewModel.renewal.collectAsStateWithLifecycle()
+     val renewalModalVisible by arcTunnelRenewalViewModel.modalVisible.collectAsStateWithLifecycle()
+     val context = LocalContext.current
+@@ -64,11 +67,19 @@ fun MainScreen(
+ 
+     Scaffold(
+         topBar = {
+-            availableUpdate?.takeIf { accessState.status == ReleaseAccessStatus.Connected }?.let { update ->
+-                UpdateAvailableBanner(
+-                    versionName = update.versionName,
+-                    onClick = { selectedTabRoute = TopLevelRoute.About.route },
++            if (installState != UpdateInstallUiState.Idle) {
++                UpdateInstallProgressCard(
++                    state = installState,
++                    onOpenConfirmation = { updateViewModel.openInstallConfirmation(context) },
++                    onDismiss = updateViewModel::dismissInstallStatus,
+                 )
++            } else {
++                availableUpdate?.takeIf { accessState.status == ReleaseAccessStatus.Connected }?.let { update ->
++                    UpdateAvailableBanner(
++                        versionName = update.versionName,
++                        onClick = { selectedTabRoute = TopLevelRoute.About.route },
++                    )
++                }
+             }
+         },
+         bottomBar = {
+@@ -129,7 +140,7 @@ fun MainScreen(
+             }
+ 
+             TopLevelRoute.About.route -> {
+-                AboutScreen(modifier = Modifier.padding(paddingValues))
++                AboutScreen(modifier = Modifier.padding(paddingValues), updateViewModel = updateViewModel)
+             }
+ 
+             else -> {
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
-index 485939ba051e99b44607ac06b4174cfcb1af68f0..949a658c6f287687208b3fd9b438965e20da1509 100644
+index 485939ba051e99b44607ac06b4174cfcb1af68f0..caa2250fac0ce52b725488570022aa8a1b2a2b4a 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
 @@ -33,6 +33,7 @@ import androidx.compose.material3.Text
@@ -2162,11 +2687,13 @@ index 485939ba051e99b44607ac06b4174cfcb1af68f0..949a658c6f287687208b3fd9b438965e
  import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelCtAlert
  import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelServiceProblem
  import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelStatusPage
-@@ -99,6 +103,18 @@ fun ServerScreen(
+@@ -99,6 +103,24 @@ fun ServerScreen(
      val tunnelStatus by viewModel.tunnelStatus.collectAsStateWithLifecycle()
      val listenerCheck by viewModel.listenerCheck.collectAsStateWithLifecycle()
  
 +    val reverseRegistered by BrcReverseConnection.registered.collectAsStateWithLifecycle()
++    val reverseRemoving by BrcReverseConnection.removing.collectAsStateWithLifecycle()
++    val reverseStatus by BrcReverseConnection.status.collectAsStateWithLifecycle()
 +    val mode by ControlPreferences.mode.collectAsStateWithLifecycle()
 +    val relayOnly = mode == ControlMode.RELAY
 +    LaunchedEffect(context) {
@@ -2174,14 +2701,18 @@ index 485939ba051e99b44607ac06b4174cfcb1af68f0..949a658c6f287687208b3fd9b438965e
 +        BrcReverseConnection.refresh(context)
 +    }
 +    val startBlocked = if (relayOnly) {
-+        if (!reverseRegistered) stringResource(R.string.arc_control_register_first) else null
++        when {
++            reverseRemoving -> stringResource(R.string.arc_registration_removing)
++            !reverseRegistered -> stringResource(R.string.arc_control_register_first)
++            else -> null
++        }
 +    } else if (!serverConfig.oauthEnabled && (!serverConfig.bearerTokenEnabled || serverConfig.bearerToken.isBlank())) {
 +        stringResource(R.string.arc_control_auth_required)
 +    } else listenerCheck.startError
      val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
      val isBatteryOptimizationIgnored by viewModel.isBatteryOptimizationIgnored.collectAsStateWithLifecycle()
      val pendingApprovalCount by viewModel.pendingApprovalCount.collectAsStateWithLifecycle()
-@@ -131,7 +147,7 @@ fun ServerScreen(
+@@ -131,7 +153,7 @@ fun ServerScreen(
                  Spacer(Modifier.height(16.dp))
              }
  
@@ -2190,7 +2721,7 @@ index 485939ba051e99b44607ac06b4174cfcb1af68f0..949a658c6f287687208b3fd9b438965e
                  NoAuthWarningCard()
                  Spacer(Modifier.height(16.dp))
              }
-@@ -143,7 +159,7 @@ fun ServerScreen(
+@@ -143,7 +165,7 @@ fun ServerScreen(
                  Spacer(Modifier.height(16.dp))
              }
  
@@ -2199,7 +2730,7 @@ index 485939ba051e99b44607ac06b4174cfcb1af68f0..949a658c6f287687208b3fd9b438965e
                  PendingApprovalsCard(
                      count = pendingApprovalCount,
                      onClick = { context.startActivity(Intent(context, ApprovalActivity::class.java)) },
-@@ -151,15 +167,17 @@ fun ServerScreen(
+@@ -151,15 +173,17 @@ fun ServerScreen(
                  Spacer(Modifier.height(16.dp))
              }
  
@@ -2224,7 +2755,7 @@ index 485939ba051e99b44607ac06b4174cfcb1af68f0..949a658c6f287687208b3fd9b438965e
                  NetworkAccessSuggestionCard(
                      enabled = serverStatus is ServerStatus.Stopped,
                      onEnableFreeTunnel = {
-@@ -186,6 +204,9 @@ fun ServerScreen(
+@@ -186,6 +210,9 @@ fun ServerScreen(
                  Spacer(Modifier.height(16.dp))
              }
  
@@ -2234,7 +2765,7 @@ index 485939ba051e99b44607ac06b4174cfcb1af68f0..949a658c6f287687208b3fd9b438965e
              ServerStatusCard(
                  serverStatus = serverStatus,
                  channelStatus = channelStatus,
-@@ -203,41 +224,47 @@ fun ServerScreen(
+@@ -203,41 +230,48 @@ fun ServerScreen(
                  },
                  onChannelStopClick = { channelViewModel.stopChannel() },
                  startEnabled = isAccessibilityEnabled,
@@ -2242,7 +2773,8 @@ index 485939ba051e99b44607ac06b4174cfcb1af68f0..949a658c6f287687208b3fd9b438965e
 -                mcpBusy = renewal.inProgress,
 +                mcpStartBlockedMessage = startBlocked,
 +                mcpBusy = !relayOnly && renewal.inProgress,
-+                controlActions = true,
++                controlActions = relayOnly,
++                relayConnectionStatus = if (relayOnly) reverseStatus else null,
              )
  
              Spacer(Modifier.height(16.dp))
@@ -2869,8 +3401,92 @@ index b58486ad756bb9b76c878fbdddd510af2a360325..026e8d22eaa7b9537cac2c08ea25769e
          @Suppress("TooGenericExceptionCaught")
          fun updateLocationAllowWrite(
              locationId: String,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModel.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModel.kt
+index d6f92dd0ac98198dff091772f2c93612918ec163..0ff9b24645ff320cff35a9d8f7e5f7aa825c17a8 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModel.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModel.kt
+@@ -1,12 +1,14 @@
+ package com.danielealbano.androidremotecontrolmcp.ui.viewmodels
+ 
++import android.content.Context
+ import androidx.lifecycle.ViewModel
++import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallTracker
++import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallUiState
+ import androidx.lifecycle.viewModelScope
+ import com.danielealbano.androidremotecontrolmcp.data.model.AvailableUpdate
+ import com.danielealbano.androidremotecontrolmcp.data.repository.SettingsRepository
+ import com.danielealbano.androidremotecontrolmcp.services.update.AppVersionProvider
+ import com.danielealbano.androidremotecontrolmcp.services.update.GithubUpdateInstaller
+-import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallResult
+ import com.danielealbano.androidremotecontrolmcp.services.update.UpdateCheckCoordinator
+ import com.danielealbano.androidremotecontrolmcp.services.update.UpdateCheckOutcome
+ import com.danielealbano.androidremotecontrolmcp.services.update.UpdateCheckTrigger
+@@ -37,14 +39,6 @@ sealed interface UpdateCheckUiState {
+     ) : UpdateCheckUiState
+ }
+ 
+-sealed interface UpdateInstallUiState {
+-    data object Idle : UpdateInstallUiState
+-    data object Downloading : UpdateInstallUiState
+-    data object PermissionRequired : UpdateInstallUiState
+-    data object AwaitingConfirmation : UpdateInstallUiState
+-    data object Failed : UpdateInstallUiState
+-}
+-
+ /**
+  * Backs the in-app update banner and the About-screen update controls. Shared across the banner and
+  * the settings section because `hiltViewModel()` returns the same activity-scoped instance.
+@@ -57,6 +51,7 @@ class UpdateViewModel
+         private val coordinator: UpdateCheckCoordinator,
+         versionProvider: AppVersionProvider,
+         private val installer: GithubUpdateInstaller,
++        private val tracker: UpdateInstallTracker,
+     ) : ViewModel() {
+         val currentVersion: String = versionProvider.versionName
+ 
+@@ -77,8 +72,7 @@ class UpdateViewModel
+         private val _checkState = MutableStateFlow<UpdateCheckUiState>(UpdateCheckUiState.Idle)
+         val checkState: StateFlow<UpdateCheckUiState> = _checkState.asStateFlow()
+ 
+-        private val _installState = MutableStateFlow<UpdateInstallUiState>(UpdateInstallUiState.Idle)
+-        val installState: StateFlow<UpdateInstallUiState> = _installState.asStateFlow()
++        val installState: StateFlow<UpdateInstallUiState> = tracker.state
+ 
+         fun setAutoCheckEnabled(enabled: Boolean) {
+             viewModelScope.launch { settingsRepository.updateAutoUpdateCheckEnabled(enabled) }
+@@ -116,22 +110,16 @@ class UpdateViewModel
+         }
+ 
+         fun installUpdate(update: AvailableUpdate) {
+-            if (_installState.value == UpdateInstallUiState.Downloading) return
+-            _installState.value = UpdateInstallUiState.Downloading
+-            viewModelScope.launch {
+-                _installState.value =
+-                    try {
+-                        when (installer.downloadAndInstall(update.versionName)) {
+-                            UpdateInstallResult.PermissionRequired -> UpdateInstallUiState.PermissionRequired
+-                            UpdateInstallResult.ConfirmationRequested -> UpdateInstallUiState.AwaitingConfirmation
+-                        }
+-                    } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+-                        Logger.w(TAG, "Update download or installation failed")
+-                        UpdateInstallUiState.Failed
+-                    }
+-            }
++            tracker.startInstall(installer, update.versionName)
+         }
+ 
++        fun openInstallConfirmation(context: Context) {
++            runCatching { tracker.openConfirmation(context) }
++                .onFailure { Logger.w(TAG, "Could not open Android install confirmation") }
++        }
++
++        fun dismissInstallStatus() = tracker.dismiss()
++
+         companion object {
+             private const val TAG = "MCP:UpdateViewModel"
+             private const val STOP_TIMEOUT_MS = 5_000L
 diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
-index de9c29474bb15eadc69330aaec319949e1a618f0..9ef079029bb8fbd7e1655e32bdf8aa1e5f8f2fe3 100644
+index de9c29474bb15eadc69330aaec319949e1a618f0..fcec7557d4afa837ca716374029281bc729a41fc 100644
 --- a/app/src/main/res/values-ko/strings.xml
 +++ b/app/src/main/res/values-ko/strings.xml
 @@ -300,7 +300,7 @@
@@ -2898,7 +3514,7 @@ index de9c29474bb15eadc69330aaec319949e1a618f0..9ef079029bb8fbd7e1655e32bdf8aa1e
      <string name="storage_file_size_limit_label">파일 크기 제한(MB)</string>
      <string name="storage_file_size_limit_error">%1$d~%2$d MB 사이여야 합니다.</string>
      <string name="storage_download_timeout_label">다운로드 제한 시간(초)</string>
-@@ -478,4 +478,26 @@
+@@ -478,4 +478,53 @@
      <string name="privacy_card_title">개인정보 노출이 걱정되나요?</string>
      <string name="privacy_card_action">개인정보 보호 모드 설정</string>
      <string name="privacy_card_dismiss">닫기</string>
@@ -2919,15 +3535,42 @@ index de9c29474bb15eadc69330aaec319949e1a618f0..9ef079029bb8fbd7e1655e32bdf8aa1e
 +    <string name="arc_control_mode">연결 방식</string>
 +    <string name="arc_control_relay">ARC Relay</string>
 +    <string name="arc_control_independent">직접 연결 / 터널</string>
-+    <string name="arc_control_relay_info">등록된 계정으로 연결합니다. 로컬 HTTP 포트와 Bearer 토큰이 필요하지 않습니다. 이 방식에서는 HTTP 파일 공유 링크를 사용할 수 없습니다.</string>
-+    <string name="arc_control_independent_info">직접 연결, Cloudflare, ngrok 등 지원되는 터널을 사용합니다. 접근 인증, 네트워크 및 터널 설정을 구성하세요.</string>
++    <string name="arc_control_relay_info">기기를 등록한 뒤 기기 제어를 활성화하세요. 별도의 MCP 서버, HTTP 포트, MCP Bearer 토큰이 필요하지 않습니다.</string>
++    <string name="arc_control_independent_info">직접 연결, Cloudflare, ngrok 등은 MCP 서버를 시작해야 사용할 수 있습니다. 접근 인증, 네트워크 및 터널을 설정하세요. ARC Relay는 사용하지 않습니다.</string>
 +    <string name="arc_control_register_first">먼저 ARC Relay에 기기를 등록하세요.</string>
 +    <string name="arc_control_auth_required">먼저 Bearer 또는 OAuth 인증을 활성화하세요.</string>
-+    <string name="arc_control_stop_first">제어를 비활성화한 후 연결 방식을 변경하세요.</string>
++    <string name="arc_control_stop_first">현재 서비스를 중지한 후 연결 방식을 변경하세요.</string>
++    <string name="arc_control_active">활성화됨</string>
++    <string name="arc_control_inactive">비활성화됨</string>
++    <string name="arc_control_enabling">활성화 중…</string>
++    <string name="arc_control_disabling">비활성화 중…</string>
++    <string name="arc_control_service_enable">%1$s 활성화</string>
++    <string name="arc_control_service_disable">%1$s 비활성화</string>
++    <string name="arc_control_start_blocked">활성화할 수 없음: %1$s</string>
++    <string name="arc_control_notification">ARC Relay 기기 제어</string>
++    <string name="arc_registration_title">기기 등록</string>
++    <string name="arc_registration_registered">등록됨</string>
++    <string name="arc_registration_unregistered">미등록</string>
++    <string name="arc_registration_pending">승인 대기</string>
++    <string name="arc_registration_removing">등록 해제 대기</string>
++    <string name="arc_registration_info">계정 또는 등록 코드로 기기를 등록하면 ARC Relay를 통해 화면 확인, 터치, 문자 입력, 앱 실행 및 파일 관리 기능을 사용할 수 있습니다. 기기 제어 활성화와 기능별 권한 허용이 필요합니다. Relay에서는 HTTP 파일 공유 링크와 공유 콘텐츠 가져오기를 사용할 수 없습니다.</string>
++    <string name="arc_registration_account">계정으로 등록</string>
++    <string name="arc_registration_code">등록 코드로 등록</string>
++    <string name="arc_registration_remove">기기 등록 해제</string>
++    <string name="arc_update_preparing">릴리스 확인 및 다운로드 준비 중…</string>
++    <string name="arc_update_download_percent">업데이트 다운로드 중: %1$d%%</string>
++    <string name="arc_update_verifying">APK 무결성, 버전 및 서명 확인 중…</string>
++    <string name="arc_update_preparing_install">Android 설치 준비 중…</string>
++    <string name="arc_update_waiting_android">Android 설치 승인 또는 설치 완료 대기 중입니다.</string>
++    <string name="arc_update_install_failed">업데이트 실패. 접근 권한, 네트워크, 저장 공간 및 설치 권한을 확인한 뒤 다시 시도하세요.</string>
++    <string name="arc_update_install_cancelled">업데이트 설치가 취소되었습니다.</string>
++    <string name="arc_update_install_completed">업데이트 설치가 완료되었습니다.</string>
++    <string name="arc_update_install_status">앱 업데이트</string>
++    <string name="arc_update_open_confirmation">설치 확인 열기</string>
  </resources>
 \ No newline at end of file
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index dc21f0408c26333e7ad90e7e657aca1bfb4445dd..a2faaa226077e2183a34175698004e2b91c3828a 100644
+index dc21f0408c26333e7ad90e7e657aca1bfb4445dd..1f224ef22d932a6c1155d109ac3ee8f29cf87b07 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -346,7 +346,7 @@
@@ -2955,7 +3598,7 @@ index dc21f0408c26333e7ad90e7e657aca1bfb4445dd..a2faaa226077e2183a34175698004e2b
      <string name="storage_file_size_limit_label">File Size Limit (MB)</string>
      <string name="storage_file_size_limit_error">Must be between %1$d and %2$d MB</string>
      <string name="storage_download_timeout_label">Download Timeout (seconds)</string>
-@@ -536,4 +536,26 @@
+@@ -536,4 +536,53 @@
      <string name="privacy_card_title">Worried about personal data?</string>
      <string name="privacy_card_action">Set up Privacy Mode</string>
      <string name="privacy_card_dismiss">Dismiss</string>
@@ -2976,11 +3619,38 @@ index dc21f0408c26333e7ad90e7e657aca1bfb4445dd..a2faaa226077e2183a34175698004e2b
 +    <string name="arc_control_mode">Connection method</string>
 +    <string name="arc_control_relay">ARC Relay</string>
 +    <string name="arc_control_independent">Direct / tunnel</string>
-+    <string name="arc_control_relay_info">Connect with a registered account. No local HTTP port or Bearer token is needed. HTTP file-sharing links are unavailable in this mode.</string>
-+    <string name="arc_control_independent_info">Use your own MCP client, Cloudflare, ngrok or other supported tunnel. Configure access, network and tunnel settings.</string>
++    <string name="arc_control_relay_info">Register the device and enable device control. No local MCP server, HTTP port or MCP Bearer token is needed.</string>
++    <string name="arc_control_independent_info">Start the MCP server to use direct access, Cloudflare, ngrok or other supported tunnels. Configure access, network and tunnel settings. ARC Relay is not used.</string>
 +    <string name="arc_control_register_first">Register the device with ARC Relay first.</string>
 +    <string name="arc_control_auth_required">Enable Bearer or OAuth authentication first.</string>
-+    <string name="arc_control_stop_first">Disable control before changing the connection method.</string>
++    <string name="arc_control_stop_first">Stop the current service before changing the connection method.</string>
++    <string name="arc_control_active">Enabled</string>
++    <string name="arc_control_inactive">Disabled</string>
++    <string name="arc_control_enabling">Enabling…</string>
++    <string name="arc_control_disabling">Disabling…</string>
++    <string name="arc_control_service_enable">Enable %1$s</string>
++    <string name="arc_control_service_disable">Disable %1$s</string>
++    <string name="arc_control_start_blocked">Cannot enable: %1$s</string>
++    <string name="arc_control_notification">ARC Relay device control</string>
++    <string name="arc_registration_title">Device registration</string>
++    <string name="arc_registration_registered">Registered</string>
++    <string name="arc_registration_unregistered">Not registered</string>
++    <string name="arc_registration_pending">Approval pending</string>
++    <string name="arc_registration_removing">Removal pending</string>
++    <string name="arc_registration_info">Register using your account or a registration code to use ARC Relay for screen viewing, touch, typing, apps and files. Control requires activation and relevant permissions. HTTP file-sharing links and shared-content retrieval are unavailable in Relay mode.</string>
++    <string name="arc_registration_account">Register with account</string>
++    <string name="arc_registration_code">Register with code</string>
++    <string name="arc_registration_remove">Unregister device</string>
++    <string name="arc_update_preparing">Checking release and preparing download…</string>
++    <string name="arc_update_download_percent">Downloading update: %1$d%%</string>
++    <string name="arc_update_verifying">Verifying APK integrity, version and signature…</string>
++    <string name="arc_update_preparing_install">Preparing Android installation…</string>
++    <string name="arc_update_waiting_android">Waiting for Android installation confirmation or completion.</string>
++    <string name="arc_update_install_failed">Update failed. Check update access, network, storage and installation permissions, then retry.</string>
++    <string name="arc_update_install_cancelled">Update installation cancelled.</string>
++    <string name="arc_update_install_completed">Update installation completed.</string>
++    <string name="arc_update_install_status">App update</string>
++    <string name="arc_update_open_confirmation">Open confirmation</string>
  </resources>
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImplTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImplTest.kt
 index 73a32fdab5d69ab7f28e2e016a906026ee73e07a..1a25affbd422b687ff514f8b290aaf1b8053f048 100644
@@ -3649,11 +4319,114 @@ index 0000000000000000000000000000000000000000..5eae086824f5c6026baa0f8c4c3ca774
 +        }
 +    }
 +}
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTrackerTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTrackerTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0321d2ee534fd851a764b530994517ea52d3fd55
+--- /dev/null
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTrackerTest.kt
+@@ -0,0 +1,63 @@
++package com.danielealbano.androidremotecontrolmcp.services.update
++
++import android.content.Intent
++import io.mockk.mockk
++import org.junit.jupiter.api.Assertions.assertEquals
++import org.junit.jupiter.api.Assertions.assertFalse
++import org.junit.jupiter.api.Assertions.assertTrue
++import org.junit.jupiter.api.Test
++
++class UpdateInstallTrackerTest {
++    @Test
++    fun progressAndAndroidResultFollowRealStages() {
++        val tracker = UpdateInstallTracker()
++        assertTrue(tracker.begin())
++        assertEquals(UpdateInstallUiState.Preparing, tracker.state.value)
++        tracker.download(250, 1000)
++        assertEquals(UpdateInstallUiState.Downloading(25), tracker.state.value)
++        tracker.download(200, 1000)
++        assertEquals(UpdateInstallUiState.Downloading(25), tracker.state.value)
++        tracker.download(1000, 1000)
++        assertEquals(UpdateInstallUiState.Downloading(100), tracker.state.value)
++        tracker.verifying()
++        assertEquals(UpdateInstallUiState.Verifying, tracker.state.value)
++        tracker.preparingInstall()
++        tracker.registerSession(42)
++        assertFalse(tracker.begin())
++        tracker.pending(42, mockk<Intent>())
++        assertEquals(UpdateInstallUiState.AwaitingConfirmation(true), tracker.state.value)
++        tracker.requestCompleted(UpdateInstallResult.ConfirmationRequested)
++        assertEquals(UpdateInstallUiState.AwaitingConfirmation(true), tracker.state.value)
++        tracker.installerFinished(99, UpdateInstallUiState.Failed)
++        assertTrue(tracker.state.value.busy)
++        tracker.installerFinished(42, UpdateInstallUiState.Cancelled)
++        assertEquals(UpdateInstallUiState.Cancelled, tracker.state.value)
++        assertTrue(tracker.begin())
++    }
++
++    @Test
++    fun terminalCallbackCannotBeOverwrittenByLateCommitReturn() {
++        val tracker = UpdateInstallTracker()
++        assertTrue(tracker.begin())
++        tracker.download(1, 1)
++        tracker.verifying()
++        tracker.preparingInstall()
++        tracker.registerSession(42)
++        tracker.installerFinished(42, UpdateInstallUiState.Failed)
++        tracker.requestCompleted(UpdateInstallResult.ConfirmationRequested)
++        assertEquals(UpdateInstallUiState.Failed, tracker.state.value)
++        tracker.dismiss()
++        assertEquals(UpdateInstallUiState.Idle, tracker.state.value)
++    }
++
++    @Test
++    fun permissionFailureAndRetryAreVisible() {
++        val tracker = UpdateInstallTracker()
++        assertTrue(tracker.begin())
++        tracker.requestCompleted(UpdateInstallResult.PermissionRequired)
++        assertEquals(UpdateInstallUiState.PermissionRequired, tracker.state.value)
++        assertTrue(tracker.begin())
++        tracker.failed()
++        assertEquals(UpdateInstallUiState.Failed, tracker.state.value)
++    }
++}
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCardTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCardTest.kt
-index 54ffddf84e08490e534b309ee5dec3551adea20a..ecfb880a7b59023306ec78ee822ea7e3eb83ce6b 100644
+index 54ffddf84e08490e534b309ee5dec3551adea20a..f673bb800ac5311e578408f3431aa8ea407fe3dc 100644
 --- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCardTest.kt
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCardTest.kt
-@@ -23,9 +23,9 @@ class ServerStatusCardTest {
+@@ -1,6 +1,8 @@
+ package com.danielealbano.androidremotecontrolmcp.ui.components
+ 
+ import com.danielealbano.androidremotecontrolmcp.data.model.ServerStatus
++import com.danielealbano.androidremotecontrolmcp.R
++import org.junit.jupiter.api.Assertions.assertEquals
+ import org.junit.jupiter.api.Assertions.assertFalse
+ import org.junit.jupiter.api.Assertions.assertTrue
+ import org.junit.jupiter.api.DisplayName
+@@ -10,6 +12,24 @@ import org.junit.jupiter.api.Test
+ class ServerStatusCardTest {
+     private val running = ServerStatus.Running(port = 8080, bindingAddress = "127.0.0.1")
+ 
++    @Test
++    fun connectionModeUsesDifferentServiceActionAndStatusLabels() {
++        assertEquals(R.string.arc_control_label, controlServiceLabel(true))
++        assertEquals(R.string.server_service_mcp, controlServiceLabel(false))
++        assertEquals(R.string.arc_control_enable, controlActionLabel(true, false))
++        assertEquals(R.string.arc_control_disable, controlActionLabel(true, true))
++        assertEquals(R.string.server_action_start, controlActionLabel(false, false))
++        assertEquals(R.string.server_action_stop, controlActionLabel(false, true))
++        assertEquals(R.string.arc_control_active, controlStatusLabel(running, true))
++        assertEquals(R.string.arc_control_inactive, controlStatusLabel(ServerStatus.Stopped, true))
++        assertEquals(R.string.arc_control_enabling, controlStatusLabel(ServerStatus.Starting, true))
++        assertEquals(R.string.arc_control_disabling, controlStatusLabel(ServerStatus.Stopping, true))
++        assertEquals(R.string.server_status_running, controlStatusLabel(running, false))
++        assertEquals(R.string.server_status_stopped, controlStatusLabel(ServerStatus.Stopped, false))
++        assertEquals(R.string.server_status_starting, controlStatusLabel(ServerStatus.Starting, false))
++        assertEquals(R.string.server_status_stopping, controlStatusLabel(ServerStatus.Stopping, false))
++    }
++
+     @Test
+     fun `mcp start enabled only when stopped and startEnabled`() {
+         assertTrue(mcpStartStopButtonEnabled(ServerStatus.Stopped, startEnabled = true))
+@@ -23,9 +43,9 @@ class ServerStatusCardTest {
      }
  
      @Test
@@ -3666,3 +4439,93 @@ index 54ffddf84e08490e534b309ee5dec3551adea20a..ecfb880a7b59023306ec78ee822ea7e3
          assertFalse(mcpStartStopButtonEnabled(ServerStatus.Stopping, startEnabled = true))
          assertFalse(mcpStartStopButtonEnabled(ServerStatus.Stopping, startEnabled = false))
      }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModelTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModelTest.kt
+index b0ef0f2c03fca3093054ae24cc77bb06ccacbcfe..4215454fd3f38e002f41ab527b42f1d62e9e0104 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModelTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModelTest.kt
+@@ -6,6 +6,8 @@ import com.danielealbano.androidremotecontrolmcp.data.repository.SettingsReposit
+ import com.danielealbano.androidremotecontrolmcp.services.update.AppVersionProvider
+ import com.danielealbano.androidremotecontrolmcp.services.update.GithubUpdateInstaller
+ import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallResult
++import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallTracker
++import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallUiState
+ import com.danielealbano.androidremotecontrolmcp.services.update.UpdateCheckCoordinator
+ import com.danielealbano.androidremotecontrolmcp.services.update.UpdateCheckOutcome
+ import com.danielealbano.androidremotecontrolmcp.services.update.UpdateCheckTrigger
+@@ -37,6 +39,7 @@ class UpdateViewModelTest {
+     private lateinit var coordinator: UpdateCheckCoordinator
+     private lateinit var versionProvider: AppVersionProvider
+     private lateinit var installer: GithubUpdateInstaller
++    private lateinit var tracker: UpdateInstallTracker
+     private lateinit var viewModel: UpdateViewModel
+ 
+     private val releaseUrl = "https://github.com/danielealbano/android-remote-control-mcp/releases/tag/v1.11.0"
+@@ -48,10 +51,11 @@ class UpdateViewModelTest {
+         coordinator = mockk()
+         versionProvider = mockk()
+         installer = mockk()
++        tracker = UpdateInstallTracker()
+         every { settings.availableUpdate } returns flowOf(null)
+         every { settings.autoUpdateCheckEnabled } returns flowOf(true)
+         every { versionProvider.versionName } returns "1.10.0"
+-        viewModel = UpdateViewModel(settings, coordinator, versionProvider, installer)
++        viewModel = UpdateViewModel(settings, coordinator, versionProvider, installer, tracker)
+     }
+ 
+     @AfterEach
+@@ -121,9 +125,15 @@ class UpdateViewModelTest {
+     fun `installUpdate maps a completed download to the system confirmation state`() =
+         runTest {
+             val update = AvailableUpdate("1.11.0", releaseUrl)
+-            coEvery { installer.downloadAndInstall("1.11.0") } returns UpdateInstallResult.ConfirmationRequested
++            coEvery { installer.downloadAndInstall("1.11.0") } coAnswers {
++                tracker.download(100, 100)
++                tracker.verifying()
++                tracker.preparingInstall()
++                tracker.registerSession(1)
++                UpdateInstallResult.ConfirmationRequested
++            }
+             viewModel.installUpdate(update)
+-            assertEquals(UpdateInstallUiState.AwaitingConfirmation, viewModel.installState.value)
++            assertEquals(UpdateInstallUiState.AwaitingConfirmation(), viewModel.installState.value)
+         }
+ 
+     @Test
+@@ -135,12 +145,36 @@ class UpdateViewModelTest {
+             assertEquals(UpdateInstallUiState.PermissionRequired, viewModel.installState.value)
+         }
+ 
++    @Test
++    fun updateProgressIsVisibleAndDuplicateRequestsAreBlocked() = runTest {
++        val update = AvailableUpdate("1.11.0", releaseUrl)
++        val gate = CompletableDeferred<Unit>()
++        coEvery { installer.downloadAndInstall("1.11.0") } coAnswers {
++            tracker.download(25, 100)
++            gate.await()
++            tracker.download(100, 100)
++            tracker.verifying()
++            tracker.preparingInstall()
++            tracker.registerSession(2)
++            UpdateInstallResult.ConfirmationRequested
++        }
++        viewModel.installUpdate(update)
++        assertEquals(UpdateInstallUiState.Downloading(25), viewModel.installState.value)
++        viewModel.installUpdate(update)
++        coVerify(exactly = 1) { installer.downloadAndInstall("1.11.0") }
++        gate.complete(Unit)
++        advanceUntilIdle()
++        assertEquals(UpdateInstallUiState.AwaitingConfirmation(), viewModel.installState.value)
++        tracker.installerFinished(2, UpdateInstallUiState.Cancelled)
++        assertEquals(UpdateInstallUiState.Cancelled, viewModel.installState.value)
++    }
++
+     @Test
+     fun `availableUpdate reflects the repository value`() =
+         runTest {
+             val update = AvailableUpdate("1.11.0", releaseUrl)
+             every { settings.availableUpdate } returns MutableStateFlow(update)
+-            val vm = UpdateViewModel(settings, coordinator, versionProvider, installer)
++            val vm = UpdateViewModel(settings, coordinator, versionProvider, installer, tracker)
+ 
+             vm.availableUpdate.test {
+                 // stateIn starts at its null initial value, then adopts the stored update.
