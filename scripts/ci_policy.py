@@ -29,7 +29,7 @@ def tunnel_sections(patch):
     for section in sections:
         header = section.splitlines()[0] if section else ""
         path = header.partition(" b/")[2]
-        if "/src/main/" in path and re.search(r"services/tunnel/|Tunnel|ServerConfig|Cloudflared|Ngrok", path, re.I):
+        if "/src/main/" in path and re.search(r"services/tunnel/|Tunnel|ServerConfig|Cloudflared|Ngrok|McpServerService|ControlSession|ControlPreferences|LoggedToolRegistration|McpToolRegistration", path, re.I):
             result.append(section.strip())
     return result
 

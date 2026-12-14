@@ -1,5 +1,5 @@
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index fdd4c71..15c99df 100644
+index fdd4c71a1bb372416900a5feea725dab9b80a5c5..15c99df42774c79bc65720ca28f6c157b5006dbd 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -72,6 +72,12 @@
@@ -16,7 +16,7 @@ index fdd4c71..15c99df 100644
  
          <!-- Share Target (receives content shared INTO the app via the Android share sheet) -->
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/BuiltinPermissions.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/BuiltinPermissions.kt
-index 0bbd808..fde44bd 100644
+index 0bbd80854e2c341338eedde0fef4bf74008238de..fde44bdb7278d98d4397590e14091aaa9eda956a 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/BuiltinPermissions.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/BuiltinPermissions.kt
 @@ -2,9 +2,10 @@ package com.danielealbano.androidremotecontrolmcp.data.model
@@ -31,8 +31,21 @@ index 0bbd808..fde44bd 100644
      val allowDelete: Boolean = false,
 +    val allowRead: Boolean = false,
  )
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/ServerStatus.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/ServerStatus.kt
+index a11fe198267dd42310b98c0772e9fc7987cf0bfd..62ed3084f00e74ba0756befda9a2fd85b75c7186 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/ServerStatus.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/ServerStatus.kt
+@@ -24,6 +24,8 @@ sealed class ServerStatus {
+         val port: Int,
+         val bindingAddress: String,
+         val httpsEnabled: Boolean = false,
++        /** No listener; port is 0 and the label is ARC Relay. */
++        val relayOnly: Boolean = false,
+     ) : ServerStatus()
+ 
+     /** The MCP server is in the process of shutting down. */
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/StorageLocation.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/StorageLocation.kt
-index 42ed19a..484e801 100644
+index 42ed19a07a0e1ac372b35d8568469dd28b6f54a9..484e801764fd914f3e9bcc500e7073e03cc797f2 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/StorageLocation.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/model/StorageLocation.kt
 @@ -35,4 +35,5 @@ data class StorageLocation(
@@ -42,7 +55,7 @@ index 42ed19a..484e801 100644
 +    val allowRead: Boolean = false,
  )
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsJsonCodec.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsJsonCodec.kt
-index fb50143..ea387fd 100644
+index fb501431a240aef9969e25c0644c3214daa7f67e..ea387fd1d397add2b813195d395546ce4c89c827 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsJsonCodec.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsJsonCodec.kt
 @@ -3,7 +3,6 @@ package com.danielealbano.androidremotecontrolmcp.data.repository
@@ -137,7 +150,7 @@ index fb50143..ea387fd 100644
                          put("allowDelete", loc.allowDelete)
                      },
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepository.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepository.kt
-index be072bc..75e51e3 100644
+index be072bc1a211eb8f69d6eab9076f1f902aa87627..75e51e37ceb8c8c787dc09d6c9836eac55e4f810 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepository.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepository.kt
 @@ -334,6 +334,7 @@ interface SettingsRepository :
@@ -167,7 +180,7 @@ index be072bc..75e51e3 100644
          locationId: String,
          allowWrite: Boolean,
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImpl.kt
-index 97876d6..f3b4a74 100644
+index 97876d644a59665167dc46d0abf78d1194f4c556..f3b4a74ab4a564cb1c76327ee8cdb827236ed5fb 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImpl.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImpl.kt
 @@ -839,6 +839,31 @@ class SettingsRepositoryImpl
@@ -229,7 +242,7 @@ index 97876d6..f3b4a74 100644
              locationId: String,
              allowWrite: Boolean,
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/FileTools.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/FileTools.kt
-index 0ff70a4..b128dc4 100644
+index 0ff70a47dbc50cfb87d41f41ef8fbd15fe2d2ecf..b128dc428da4e860f0fe81109f968c1007ad05f6 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/FileTools.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/FileTools.kt
 @@ -6,6 +6,7 @@ import com.danielealbano.androidremotecontrolmcp.data.model.ToolPermissionsConfi
@@ -360,20 +373,105 @@ index 0ff70a4..b128dc4 100644
              }
  
          fun register(
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
+index 3f262d37d32f84fd35e991cc55b8d6261e058c45..609d7b7767e39232a0db2d9bd27ee599c7e1b533 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
+@@ -4,6 +4,8 @@ import com.danielealbano.androidremotecontrolmcp.data.model.ServerLogEntry
+ import com.danielealbano.androidremotecontrolmcp.data.repository.ServerLogRepository
+ import com.danielealbano.androidremotecontrolmcp.mcp.InFlightToolCalls
+ import com.danielealbano.androidremotecontrolmcp.mcp.McpCaller
++import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
++import com.danielealbano.androidremotecontrolmcp.services.mcp.ControlSession
+ import io.modelcontextprotocol.kotlin.sdk.server.Server
+ import io.modelcontextprotocol.kotlin.sdk.shared.currentRequestHandlerExtra
+ import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
+@@ -143,18 +145,31 @@ internal fun loggedToolHandler(
+  * at its current parameter count.
+  */
+ class LoggedToolRegistrar internal constructor(
+-    private val server: Server,
++    private val server: Server?,
+     private val serverLog: ServerLogRepository,
+     private val toolCallIndicator: ToolCallIndicator,
+     private val inFlightToolCalls: InFlightToolCalls,
++    private val controlSession: ControlSession? = null,
+     private val currentRequestId: suspend () -> RequestId?,
+ ) {
+     constructor(
+-        server: Server,
++        server: Server?,
+         serverLog: ServerLogRepository,
+         toolCallIndicator: ToolCallIndicator = ToolCallIndicator.NONE,
+         inFlightToolCalls: InFlightToolCalls,
+-    ) : this(server, serverLog, toolCallIndicator, inFlightToolCalls, { currentRequestHandlerExtra()?.requestId })
++        controlSession: ControlSession? = null,
++    ) : this(server, serverLog, toolCallIndicator, inFlightToolCalls, controlSession, { currentRequestHandlerExtra()?.requestId })
++
++    private val directHandlers = mutableMapOf<String, suspend (CallToolRequest) -> CallToolResult>()
++
++    /** Relay can only invoke handlers registered by the same permission-filtered registration pass. */
++    suspend fun invokeDirect(request: CallToolRequest): CallToolResult {
++        val session = requireNotNull(controlSession)
++        session.checkOpen()
++        val handler = directHandlers[request.name]
++            ?: throw McpToolException.PermissionDenied("Tool is unavailable or disabled")
++        return handler(request)
++    }
+ 
+     /**
+      * [Server.addTool] with per-call TOOL_CALL logging, cancellable by `notifications/cancelled` (see
+@@ -167,14 +182,22 @@ class LoggedToolRegistrar internal constructor(
+         inputSchema: ToolSchema,
+         handler: suspend (CallToolRequest) -> CallToolResult,
+     ) {
+-        val cancellable = cancellableToolHandler(inFlightToolCalls, currentRequestId, handler)
+-        server.addTool(name = name, description = description, inputSchema = inputSchema) { request ->
+-            // The caller is bound to this request's session, whether the session runs the call inline or launches it
+-            val caller = inFlightToolCalls.callerOf(sessionId)
+-            // Logging outermost: withContext refuses to start in a cancelled request, which is still logged then
+-            loggedToolHandler(serverLog, toolName, toolCallIndicator) { call ->
+-                if (caller == null) cancellable(call) else withContext(caller) { cancellable(call) }
+-            }(request)
++        val guarded: suspend (CallToolRequest) -> CallToolResult = { request ->
++            if (controlSession == null) handler(request) else controlSession.run { handler(request) }
++        }
++        val cancellable = cancellableToolHandler(inFlightToolCalls, currentRequestId, guarded)
++        if (server == null) {
++            check(controlSession != null)
++            val logged = loggedToolHandler(serverLog, toolName, toolCallIndicator, cancellable)
++            check(directHandlers.put(name, logged) == null)
++        } else {
++            server.addTool(name = name, description = description, inputSchema = inputSchema) { request ->
++                val caller = inFlightToolCalls.callerOf(sessionId)
++                // Keep logging outside caller context, including canceled HTTP requests.
++                loggedToolHandler(serverLog, toolName, toolCallIndicator) { call ->
++                    if (caller == null) cancellable(call) else withContext(caller) { cancellable(call) }
++                }(request)
++            }
+         }
+     }
+ }
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
 new file mode 100644
-index 0000000..ba08186
+index 0000000000000000000000000000000000000000..c4ef8bc93d89d4175ac0bd32d47e833a546db8dc
 --- /dev/null
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
-@@ -0,0 +1,573 @@
+@@ -0,0 +1,569 @@
 +package com.danielealbano.androidremotecontrolmcp.services.mcp
 +
 +import android.content.Context
 +import android.security.keystore.KeyGenParameterSpec
 +import android.security.keystore.KeyProperties
 +import android.util.Base64
-+import com.danielealbano.androidremotecontrolmcp.data.model.BindingAddress
-+import com.danielealbano.androidremotecontrolmcp.data.model.ServerConfig
++import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
++import com.danielealbano.androidremotecontrolmcp.mcp.tools.LoggedToolRegistrar
++import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
++import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequestParams
++import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
++import io.modelcontextprotocol.kotlin.sdk.types.McpJson
++import io.modelcontextprotocol.kotlin.sdk.types.TextContent
++import kotlinx.serialization.json.JsonObject
 +import kotlinx.coroutines.*
 +import kotlinx.coroutines.flow.MutableStateFlow
 +import kotlinx.coroutines.flow.asStateFlow
@@ -382,7 +480,6 @@ index 0000000..ba08186
 +import okhttp3.RequestBody.Companion.toRequestBody
 +import org.json.JSONObject
 +import java.io.ByteArrayOutputStream
-+import java.net.Proxy
 +import java.security.KeyStore
 +import java.util.concurrent.TimeUnit
 +import javax.crypto.Cipher
@@ -390,7 +487,7 @@ index 0000000..ba08186
 +import javax.crypto.SecretKey
 +import javax.crypto.spec.GCMParameterSpec
 +
-+/** Opt-in relay through the existing authenticated local MCP listener. */
++/** Opt-in authenticated relay, invoking only the locally enabled registered tools in-process. */
 +object BrcReverseConnection {
 +    private const val BASE = "https://oracle-vm.tail206eee.ts.net"
 +    private const val WS = "wss://oracle-vm.tail206eee.ts.net/arc/connect"
@@ -408,17 +505,15 @@ index 0000000..ba08186
 +    private val remote = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
 +        .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
 +        .readTimeout(20, TimeUnit.SECONDS).pingInterval(25, TimeUnit.SECONDS).build()
-+    private val local = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false)
-+        .followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(110, TimeUnit.SECONDS).build()
 +    private val _status = MutableStateFlow("미등록")
 +    val status = _status.asStateFlow()
 +    private val _registered = MutableStateFlow(false)
 +    val registered = _registered.asStateFlow()
 +    private var context: Context? = null
-+    private var config: ServerConfig? = null
++    private data class ActiveTools(val registrar: LoggedToolRegistrar, val gate: ControlSession)
++    private var activeTools: ActiveTools? = null
 +    private var scope: CoroutineScope? = null
 +    private var socket: WebSocket? = null
-+    private var request: Call? = null
 +    private var task: Job? = null
 +    private var retry: Job? = null
 +    private var failures = 0
@@ -721,7 +816,7 @@ index 0000000..ba08186
 +        if (_removing.value) _status.value = "등록 해제 대기"
 +        checkRemoval(c)
 +        if (_removing.value) return
-+        if (socket == null && config == null) _status.value = if (_registered.value) "등록됨 · 서버 시작 필요" else "미등록"
++        if (socket == null && activeTools == null) _status.value = if (_registered.value) "등록됨 · 서버 시작 필요" else "미등록"
 +    }
 +    suspend fun enroll(c: Context, input: String): Boolean = withContext(Dispatchers.IO) {
 +        val code = input.trim()
@@ -763,16 +858,17 @@ index 0000000..ba08186
 +        checkRemoval(c)
 +    }
 +    @Synchronized
-+    fun attach(c: Context, active: ServerConfig) {
++    fun attach(c: Context, registrar: LoggedToolRegistrar, gate: ControlSession) {
++        gate.checkOpen()
 +        context = c.applicationContext
-+        config = active
++        activeTools = ActiveTools(registrar, gate)
 +        refresh(c)
 +        restart()
 +    }
 +    @Synchronized
 +    fun detach() {
 +        stopConnection()
-+        config = null
++        activeTools = null
 +        context = null
 +        _status.value = if (_registered.value) "등록됨 · 서버 중지" else "미등록"
 +    }
@@ -780,49 +876,43 @@ index 0000000..ba08186
 +        generation++
 +        retry?.cancel()
 +        task?.cancel()
-+        request?.cancel()
 +        socket?.cancel()
 +        scope?.cancel()
 +        retry = null
 +        task = null
-+        request = null
 +        socket = null
 +        scope = null
 +    }
 +    private fun restart() {
 +        stopConnection()
 +        val c = context ?: return
-+        val cfg = config ?: return
++        val cfg = activeTools ?: return
++        if (!cfg.gate.isOpen) return
 +        if (removalPending(c)) { checkRemoval(c); return }
 +        val token = unseal(c)
 +        if (token == null) {
 +            _status.value = if (_registered.value) "인증정보 오류 · 다시 등록" else "미등록"
 +            return
 +        }
-+        if (!cfg.bearerTokenEnabled || cfg.bearerToken.isBlank() || cfg.httpsEnabled ||
-+            cfg.bindingAddress == BindingAddress.SPECIFIC) {
-+            _status.value = "서버 설정 확인 · HTTP 및 Bearer 인증 필요"
-+            return
-+        }
 +        failures = 0
 +        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 +        connect(generation, cfg, token)
 +    }
-+    private fun connect(epoch: Long, cfg: ServerConfig, token: String) {
-+        if (epoch != generation) return
++    private fun connect(epoch: Long, cfg: ActiveTools, token: String) {
++        if (epoch != generation || !cfg.gate.isOpen) return
 +        _status.value = "연결 중"
 +        val req = Request.Builder().url(WS).header("Authorization", "Bearer $token").build()
 +        socket = remote.newWebSocket(req, object : WebSocketListener() {
 +            override fun onOpen(webSocket: WebSocket, response: Response) {
 +                synchronized(this@BrcReverseConnection) {
-+                    if (epoch != generation || socket !== webSocket) { webSocket.cancel(); return }
++                    if (epoch != generation || socket !== webSocket || !cfg.gate.isOpen) { webSocket.cancel(); return }
 +                    failures = 0
 +                    _status.value = "온라인"
 +                }
 +            }
 +            override fun onMessage(webSocket: WebSocket, text: String) {
 +                synchronized(this@BrcReverseConnection) {
-+                    if (epoch != generation || socket !== webSocket) return
++                    if (epoch != generation || socket !== webSocket || !cfg.gate.isOpen) return
 +                    if (task?.isActive == true || text.length > 4 * 1024 * 1024) {
 +                        webSocket.cancel()
 +                        lost(epoch, webSocket, cfg, token, 0)
@@ -841,12 +931,14 @@ index 0000000..ba08186
 +                    task = scope?.launch {
 +                        val answer = try {
 +                            JSONObject().put("type", "result").put("id", id).put("result",
-+                                invokeLocal(epoch, webSocket, cfg, id, name, args))
++                                invokeDirect(epoch, webSocket, cfg, name, args))
++                        } catch (e: CancellationException) {
++                            throw e
 +                        } catch (_: Exception) {
 +                            JSONObject().put("type", "error").put("id", id)
 +                        }
 +                        synchronized(this@BrcReverseConnection) {
-+                            if (epoch == generation && socket === webSocket) {
++                            if (epoch == generation && socket === webSocket && cfg.gate.isOpen) {
 +                                val output = answer.toString()
 +                                task = null
 +                                if (output.toByteArray(Charsets.UTF_8).size > MAX_REPLY || !webSocket.send(output)) {
@@ -869,13 +961,12 @@ index 0000000..ba08186
 +            }
 +        })
 +    }
-+    private fun lost(epoch: Long, ws: WebSocket, cfg: ServerConfig, token: String, http: Int) {
++    private fun lost(epoch: Long, ws: WebSocket, cfg: ActiveTools, token: String, http: Int) {
 +        if (epoch != generation || socket !== ws) return
 +        socket = null
-+        request?.cancel()
 +        task?.cancel()
-+        request = null
 +        task = null
++        if (!cfg.gate.isOpen) return
 +        if (http == 401 || http == 403 || http == 410) {
 +            _status.value = "등록 상태 확인 중"
 +            context?.let { checkRemoval(it) }
@@ -893,35 +984,32 @@ index 0000000..ba08186
 +            }
 +        }
 +    }
-+    private fun invokeLocal(epoch: Long, ws: WebSocket, cfg: ServerConfig, id: String, name: String, args: JSONObject): JSONObject {
-+        val rpc = JSONObject().put("jsonrpc", "2.0").put("id", id).put("method", "tools/call")
-+            .put("params", JSONObject().put("name", name).put("arguments", args))
-+        val req = Request.Builder().url("http://127.0.0.1:" + cfg.port + "/mcp")
-+            .header("Authorization", "Bearer " + cfg.bearerToken)
-+            .header("Accept", "application/json, text/event-stream")
-+            .header("MCP-Protocol-Version", "2025-03-26")
-+            .post(rpc.toString().toRequestBody(json)).build()
-+        val call = local.newCall(req)
++    private suspend fun invokeDirect(
++        epoch: Long, ws: WebSocket, cfg: ActiveTools, name: String, args: JSONObject,
++    ): JSONObject {
 +        synchronized(this) {
 +            check(epoch == generation && socket === ws)
-+            request = call
++            cfg.gate.checkOpen()
 +        }
-+        try {
-+            call.execute().use { response ->
-+                check(response.isSuccessful && response.header("Mcp-Session-Id") == null)
-+                val raw = readBounded(response, MAX_REPLY)
-+                val values = if (response.header("Content-Type").orEmpty().contains("text/event-stream")) {
-+                    raw.split(Regex("\\r?\\n\\r?\\n")).mapNotNull { block ->
-+                        val data = block.lineSequence().filter { it.startsWith("data:") }
-+                            .joinToString("\n") { it.substring(5).trimStart() }
-+                        if (data.isBlank()) null else JSONObject(data)
-+                    }
-+                } else listOf(JSONObject(raw))
-+                return values.first { it.optString("id") == id }.getJSONObject("result")
++        val result = try {
++            withTimeout(110_000L) {
++                cfg.registrar.invokeDirect(
++                    CallToolRequest(CallToolRequestParams(
++                        name = name,
++                        arguments = McpJson.decodeFromString(JsonObject.serializer(), args.toString()),
++                    )),
++                )
 +            }
-+        } finally {
-+            synchronized(this) { if (request === call) request = null }
++        } catch (_: TimeoutCancellationException) {
++            CallToolResult(content = listOf(TextContent(text = "Tool call timed out")), isError = true)
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: McpToolException) {
++            CallToolResult(content = listOf(TextContent(text = e.message.orEmpty())), isError = true)
++        } catch (_: Exception) {
++            CallToolResult(content = listOf(TextContent(text = "Tool execution failed")), isError = true)
 +        }
++        return JSONObject(McpJson.encodeToString(CallToolResult.serializer(), result))
 +    }
 +    private fun readBounded(response: Response, max: Int): String {
 +        val body = checkNotNull(response.body)
@@ -939,29 +1027,407 @@ index 0000000..ba08186
 +        }
 +    }
 +}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlPreferences.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlPreferences.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..533e6d21d9cd3c4b10972914c96f9bf506cb9c0a
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlPreferences.kt
+@@ -0,0 +1,57 @@
++package com.danielealbano.androidremotecontrolmcp.services.mcp
++
++import android.content.Context
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.asStateFlow
++
++enum class ControlMode { RELAY, INDEPENDENT }
++
++/** Private preferences, separate from registration so unregister cannot clear the local stop veto. */
++object ControlPreferences {
++    private const val MODE = "control_mode"
++    private const val ALLOWED = "control_allowed"
++    private val _mode = MutableStateFlow(ControlMode.INDEPENDENT)
++    val mode = _mode.asStateFlow()
++
++    private fun prefs(context: Context) = context.getSharedPreferences("arc_control", Context.MODE_PRIVATE)
++
++    @Synchronized
++    fun readMode(context: Context): ControlMode {
++        val p = prefs(context)
++        val registration = context.getSharedPreferences("brc_reverse", Context.MODE_PRIVATE)
++        val stored = p.getString(MODE, null)
++        val selected = when (stored) {
++            ControlMode.RELAY.name -> ControlMode.RELAY
++            ControlMode.INDEPENDENT.name -> ControlMode.INDEPENDENT
++            else -> if (registration.contains("sealed") || registration.getBoolean("removal_intent", false)) {
++                ControlMode.RELAY
++            } else {
++                ControlMode.INDEPENDENT
++            }
++        }
++        if (stored == null) p.edit().putString(MODE, selected.name).commit()
++        _mode.value = selected
++        return selected
++    }
++
++    @Synchronized
++    fun select(context: Context, selected: ControlMode): Boolean {
++        if (McpServerService.instance != null) return false
++        if (!prefs(context).edit().putString(MODE, selected.name).commit()) return false
++        _mode.value = selected
++        return true
++    }
++
++    /** Only migrate an old installation's explicit running state once. New installs start disabled. */
++    @Synchronized
++    fun restartAllowed(context: Context, previousRunning: Boolean): Boolean {
++        val p = prefs(context)
++        if (p.contains(ALLOWED)) return previousRunning && p.getBoolean(ALLOWED, false)
++        val migrated = p.edit().putBoolean(ALLOWED, previousRunning).commit()
++        return migrated && previousRunning
++    }
++
++    @Synchronized
++    fun setAllowed(context: Context, allowed: Boolean): Boolean =
++        prefs(context).edit().putBoolean(ALLOWED, allowed).commit()
++}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlSession.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlSession.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..c758debe8cab60c4a959c0419ad5a5adf5e39636
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlSession.kt
+@@ -0,0 +1,46 @@
++package com.danielealbano.androidremotecontrolmcp.services.mcp
++
++import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.job
++
++/** A one-way gate for a single locally enabled control session. Never re-open a closed instance. */
++class ControlSession {
++    private val lock = Any()
++    private var open = true
++    private val jobs = mutableSetOf<Job>()
++
++    val isOpen: Boolean
++        get() = synchronized(lock) { open }
++
++    fun checkOpen() {
++        if (!isOpen) throw McpToolException.PermissionDenied("Device control is disabled")
++    }
++
++    suspend fun <T> run(block: suspend () -> T): T {
++        val context = currentCoroutineContext()
++        val job = context.job
++        synchronized(lock) {
++            checkOpen()
++            context.ensureActive()
++            jobs.add(job)
++        }
++        try {
++            context.ensureActive()
++            return block()
++        } finally {
++            synchronized(lock) { jobs.remove(job) }
++        }
++    }
++
++    fun close() {
++        val pending = synchronized(lock) {
++            open = false
++            jobs.toList().also { jobs.clear() }
++        }
++        pending.forEach { it.cancel(CancellationException("Device control disabled")) }
++    }
++}
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
-index 6f32a87..514628a 100644
+index 6f32a87c765ab09fbc47a5ad38ac4a8c9819f68e..4d89a38944a5a7e17c1039c11bf105d004a5b81c 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
-@@ -265,6 +265,7 @@ class McpServerService : Service() {
+@@ -55,6 +55,7 @@ import kotlinx.coroutines.ensureActive
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.runBlocking
+ import kotlinx.coroutines.withTimeout
+@@ -115,6 +116,7 @@ class McpServerService : Service() {
+ 
+     private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+     private val serverActive = AtomicBoolean(false)
++    @Volatile private var controlSession: ControlSession? = null
+     private val startTracker = ServerStartTracker(coroutineScope, START_JOIN_TIMEOUT_MS)
+ 
+     @Volatile
+@@ -147,18 +149,38 @@ class McpServerService : Service() {
+         when (intent?.action) {
+             ACTION_STOP -> {
+                 lastIntentWasStop = true
++                controlSession?.close()
++                BrcReverseConnection.detach()
++                updateStatus(ServerStatus.Stopping)
++                if (!ControlPreferences.setAllowed(this, false)) {
++                    Log.e(TAG, "Could not persist local control stop veto")
++                }
+                 persistServerRunning(settingsRepository, false)
+                 stopSelf()
+                 return START_NOT_STICKY
+             }
+ 
+-            ACTION_START, null -> {
+-                lastIntentWasStop = false
++            ACTION_ENABLE_LOCAL, ACTION_START, null -> {
++                if (lastIntentWasStop) return START_NOT_STICKY
++                val allowed = if (intent?.action == ACTION_ENABLE_LOCAL) {
++                    ControlPreferences.setAllowed(this, true)
++                } else {
++                    val previousRunning = runCatching {
++                        runBlocking { withTimeout(2_000L) { settingsRepository.serverRunning.first() } }
++                    }.getOrDefault(false)
++                    ControlPreferences.restartAllowed(this, previousRunning)
++                }
++                if (!allowed) {
++                    stopSelf()
++                    return START_NOT_STICKY
++                }
+                 persistServerRunning(settingsRepository, true)
+                 if (!serverActive.compareAndSet(false, true)) {
+                     Log.w(TAG, "Server already starting or running, ignoring duplicate start request")
+                 } else {
+-                    startTracker.launch { startServer() }
++                    val session = ControlSession()
++                    controlSession = session
++                    startTracker.launch { startServer(session) }
+                 }
+             }
+         }
+@@ -172,7 +194,7 @@ class McpServerService : Service() {
+     }
+ 
+     @Suppress("TooGenericExceptionCaught", "LongMethod")
+-    private suspend fun startServer() {
++    private suspend fun startServer(session: ControlSession) {
+         try {
+             updateStatus(ServerStatus.Starting)
+ 
+@@ -181,8 +203,14 @@ class McpServerService : Service() {
+             val config = settingsRepository.getServerConfig()
+             activeConfig = config
+             // Listener settings the UI refuses to start with fail every other start (ADB, boot) the same way
+-            listenerRules.check(config).startError?.let { throw IllegalStateException(it) }
+-            val toolNamePrefix = McpToolUtils.buildToolNamePrefix(config.deviceSlug)
++            val relayOnly = ControlPreferences.readMode(this) == ControlMode.RELAY
++            if (!relayOnly) {
++                listenerRules.check(config).startError?.let { throw IllegalStateException(it) }
++                check(config.oauthEnabled || (config.bearerTokenEnabled && config.bearerToken.isNotBlank())) {
++                    "Enable Bearer or OAuth authentication before starting the HTTP server"
++                }
++            }
++            val toolNamePrefix = McpToolUtils.buildToolNamePrefix(if (relayOnly) "" else config.deviceSlug)
+             Log.i(
+                 TAG,
+                 "Starting MCP server with config: port=${config.port}, " +
+@@ -191,13 +219,13 @@ class McpServerService : Service() {
+ 
+             // Only get/create SSL keystore when HTTPS is enabled
+             val keyStore =
+-                if (config.httpsEnabled) {
++                if (config.httpsEnabled && !relayOnly) {
+                     certificateManager.getOrCreateKeyStore(config)
+                 } else {
+                     null
+                 }
+             val keyStorePassword =
+-                if (config.httpsEnabled) {
++                if (config.httpsEnabled && !relayOnly) {
+                     certificateManager.getKeyStorePassword()
+                 } else {
+                     null
+@@ -205,7 +233,7 @@ class McpServerService : Service() {
+ 
+             // Create SDK Server instance and register all tools
+             val sdkServer =
+-                Server(
++                if (relayOnly) null else Server(
+                     serverInfo =
+                         Implementation(
+                             name = McpToolUtils.buildServerName(config.deviceSlug),
+@@ -236,21 +264,35 @@ class McpServerService : Service() {
+                 )
+             val effectivePerms =
+                 OptionalToolPermissions.effectivePermissions(config.toolPermissionsConfig, grantedOptionalPermissions)
+-            toolRegistration.registerAll(
++            val registrar = toolRegistration.registerAll(
+                 sdkServer,
+                 toolNamePrefix,
+                 effectivePerms,
+                 config.fileSizeLimitMb,
+                 config.toolCallIndicatorEnabled,
++                session,
+                 currentBaseUrl,
+             )
++            session.checkOpen()
++            if (relayOnly) {
++                BrcReverseConnection.attach(applicationContext, registrar, session)
++                if (config.privacyModeConfig.enabled) {
++                    coroutineScope.launch {
++                        val message = privacyStatusLogMessage(privacyModeManager.selfCheck())
++                        serverLogRepository.log(ServerLogEntry.Type.PRIVACY, message)
++                    }
++                }
++                session.checkOpen()
++                updateStatus(ServerStatus.Running(port = 0, bindingAddress = "ARC Relay", relayOnly = true))
++                return
++            }
+ 
+             // Create and start the Ktor server
+             mcpServer =
+                 McpServer(
+                     config = config,
+                     httpsMaterial = buildHttpsMaterial(keyStore, keyStorePassword),
+-                    mcpSdkServer = sdkServer,
++                    mcpSdkServer = requireNotNull(sdkServer),
+                     ephemeralFileLinkService = ephemeralFileLinkService,
+                     oauth =
+                         OAuthServerDeps(
+@@ -264,7 +306,9 @@ class McpServerService : Service() {
+                     inFlightToolCalls = inFlightToolCalls,
                      localhostTunnelPort = listenerRules.tunnelListenerPort(config),
                  )
++            session.checkOpen()
              mcpServer?.start()
-+            BrcReverseConnection.attach(applicationContext, config)
++            session.checkOpen()
  
              // Warm the geolocation DB off the request path so the first /authorize doesn't pay the
              // one-time gzip-inflate + mmap cost. Best-effort; a failure just leaves it lazy.
-@@ -400,6 +401,7 @@ class McpServerService : Service() {
+@@ -344,10 +388,13 @@ class McpServerService : Service() {
+         } catch (e: Exception) {
+             // A start cancelled by a teardown is not a start failure.
+             currentCoroutineContext().ensureActive()
++            session.close()
++            BrcReverseConnection.detach()
+             Log.e(TAG, "Failed to start MCP server", e)
+             // Free for a new start before the Error is published: the UI may start again as soon as it sees it
+             serverActive.set(false)
+             updateStatus(ServerStatus.Error(e.message ?: "Unknown error starting server"))
++            stopSelf()
+         }
+     }
+ 
+@@ -363,6 +410,9 @@ class McpServerService : Service() {
+     }
+ 
+     override fun onDestroy() {
++        val startError = _serverStatus.value as? ServerStatus.Error
++        controlSession?.close()
++        BrcReverseConnection.detach()
+         // A start still in progress would bring the server, the tunnel and the Privacy Mode model up after this
+         // teardown: cancel it and wait for it (it stops at its next suspension point) before releasing anything.
+         if (!startTracker.cancelAndAwait()) {
+@@ -380,6 +430,9 @@ class McpServerService : Service() {
+         // onStartCommand timed out. Gated on lastIntentWasStop so an OEM/system kill (last action was a
+         // start) never clears the flag — there the flag MUST stay true for restart-if-running.
+         if (lastIntentWasStop) {
++            if (!ControlPreferences.setAllowed(this, false)) {
++                Log.e(TAG, "Could not persist local control stop veto during shutdown")
++            }
+             persistServerRunning(settingsRepository, false)
+         }
+ 
+@@ -399,7 +452,6 @@ class McpServerService : Service() {
+         // (0.6s, never both) = ~22s total. This is well within the Android
          // service onDestroy ANR threshold (~200s), so blocking the main thread here is acceptable.
          stopTunnel()
- 
-+        BrcReverseConnection.detach()
+-
          // Stop the Ktor server gracefully
          @Suppress("TooGenericExceptionCaught")
          try {
+@@ -419,7 +471,7 @@ class McpServerService : Service() {
+         // Clear singleton
+         instance = null
+ 
+-        updateStatus(ServerStatus.Stopped)
++        updateStatus(startError ?: ServerStatus.Stopped)
+         Log.i(TAG, "McpServerService destroyed")
+ 
+         super.onDestroy()
+@@ -462,12 +514,21 @@ class McpServerService : Service() {
+             .setContentTitle(getString(R.string.notification_mcp_server_title))
+             .setSmallIcon(R.drawable.ic_notification)
+             .setContentIntent(pendingIntent)
++            .addAction(
++                R.drawable.ic_notification,
++                getString(R.string.arc_control_disable),
++                PendingIntent.getService(
++                    this, 1, Intent(this, McpServerService::class.java).apply { action = ACTION_STOP },
++                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
++                ),
++            )
+             .setOngoing(true)
+             .build()
+     }
+ 
+     companion object {
+         private const val TAG = "MCP:ServerService"
++        const val ACTION_ENABLE_LOCAL = "com.danielealbano.androidremotecontrolmcp.ACTION_ENABLE_LOCAL_CONTROL"
+         const val ACTION_START = "com.danielealbano.androidremotecontrolmcp.ACTION_START_MCP_SERVER"
+         const val ACTION_STOP = "com.danielealbano.androidremotecontrolmcp.ACTION_STOP_MCP_SERVER"
+         const val NOTIFICATION_ID = 1001
+@@ -524,7 +585,7 @@ internal fun fallbackBaseUrl(
+ internal fun serverStatusLogMessage(status: ServerStatus): String =
+     when (status) {
+         ServerStatus.Starting -> "Server starting"
+-        is ServerStatus.Running -> "Server started on ${NetworkUtils.urlHost(status.bindingAddress)}:${status.port}"
++        is ServerStatus.Running -> if (status.relayOnly) "Relay control enabled" else "Server started on ${NetworkUtils.urlHost(status.bindingAddress)}:${status.port}"
+         ServerStatus.Stopping -> "Server stopping"
+         ServerStatus.Stopped -> "Server stopped"
+         is ServerStatus.Error -> "Server error: ${status.message}"
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpToolRegistration.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpToolRegistration.kt
+index 0fa251547b93cd01e578a2af271023eab21f6a27..ed4e697ade04c1a45e76f5ac2d45a43127d03564 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpToolRegistration.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpToolRegistration.kt
+@@ -40,13 +40,14 @@ class McpToolRegistration
+     ) {
+         /** Registers every MCP tool on [server]; [currentBaseUrl] is the URL the sharing tools hand out. */
+         fun registerAll(
+-            server: Server,
++            server: Server?,
+             toolNamePrefix: String,
+             perms: ToolPermissionsConfig,
+             fileSizeLimitMb: Int,
+             toolCallIndicatorEnabled: Boolean,
++            controlSession: ControlSession? = null,
+             currentBaseUrl: () -> String,
+-        ) {
++        ): LoggedToolRegistrar {
+             val toolCallIndicator = ReferenceCountedToolCallIndicator(AccessibilityToolCallIndicator())
+             toolCallIndicator.setEnabled(toolCallIndicatorEnabled)
+             val registrar =
+@@ -55,6 +56,7 @@ class McpToolRegistration
+                     serverLogRepository,
+                     toolCallIndicator,
+                     inFlightToolCalls,
++                    controlSession,
+                 )
+             registerAccessibilityToolBundle(registrar, toolNamePrefix, perms)
+             val d = device
+@@ -71,7 +73,9 @@ class McpToolRegistration
+                 perms,
+             )
+             registerLocationTools(registrar, d.locationProvider, privacy.privacyToolGate, toolNamePrefix, perms)
+-            registerSharingBundle(registrar, toolNamePrefix, perms, fileSizeLimitMb, currentBaseUrl)
++            // Relay-only mode has no HTTP capability-link endpoint; never generate unusable links.
++            if (server != null) registerSharingBundle(registrar, toolNamePrefix, perms, fileSizeLimitMb, currentBaseUrl)
++            return registrar
+         }
+ 
+         private fun registerAccessibilityToolBundle(
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemoval.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemoval.kt
 new file mode 100644
-index 0000000..12ce5d9
+index 0000000000000000000000000000000000000000..12ce5d92d1b716cc384c992c574a86d6997ce55a
 --- /dev/null
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemoval.kt
 @@ -0,0 +1,39 @@
@@ -1005,7 +1471,7 @@ index 0000000..12ce5d9
 +    return result
 +}
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderImpl.kt
-index 4511bb4..8ab382c 100644
+index 4511bb485001ab5d1e166a2dbe294f284b5767b4..8ab382cc5b9c4a8c05b9b0db9bdb53acccf399ec 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderImpl.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderImpl.kt
 @@ -58,6 +58,7 @@ class FileOperationProviderImpl
@@ -1055,7 +1521,7 @@ index 4511bb4..8ab382c 100644
              if (!storageLocationProvider.isWriteAllowed(locationId)) {
                  Log.w(TAG, "Write permission denied for location: ${sanitizeLocationId(locationId)}")
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsImpl.kt
-index 828e952..3d25390 100644
+index 828e952f3e3d69d225fdcc4ff890d094c92c7870..3d25390c073ea8e0f9e580d8a372283f62f55d9d 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsImpl.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsImpl.kt
 @@ -14,6 +14,7 @@ import com.danielealbano.androidremotecontrolmcp.data.repository.SettingsReposit
@@ -1176,7 +1642,7 @@ index 828e952..3d25390 100644
                  throw McpToolException.PermissionDenied("Write not allowed")
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageFailure.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageFailure.kt
 new file mode 100644
-index 0000000..222dafb
+index 0000000000000000000000000000000000000000..222dafbc844729dbab32c7e195d72b9e5a963d2d
 --- /dev/null
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageFailure.kt
 @@ -0,0 +1,53 @@
@@ -1234,7 +1700,7 @@ index 0000000..222dafb
 +    return McpToolException.ActionFailed(message, error)
 +}
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProvider.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProvider.kt
-index df91e64..7e4c2e7 100644
+index df91e64b09991dfc6482f05f7e48754c6ee3c4e5..7e4c2e792fe8dd5cdeb5e23df8dfa53edd7a5ce4 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProvider.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProvider.kt
 @@ -70,6 +70,8 @@ interface StorageLocationProvider {
@@ -1256,7 +1722,7 @@ index df91e64..7e4c2e7 100644
          locationId: String,
          allowWrite: Boolean,
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderImpl.kt
-index 1ce2f3d..eac1ea4 100644
+index 1ce2f3d994ff211ee167f60f80f477c406106bf1..eac1ea418eaaa353bae60b8ca552e7d9b5cab5a1 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderImpl.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderImpl.kt
 @@ -43,6 +43,7 @@ class StorageLocationProviderImpl
@@ -1315,8 +1781,94 @@ index 1ce2f3d..eac1ea4 100644
                      allowWrite = perms.allowWrite,
                      allowDelete = perms.allowDelete,
                      backend = StorageBackend.MEDIA_STORE,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
+index 5594fff290b9d4031e2f8f30005517a9ebf16550..42286043272b0b3a5b2be29b6bae724706ade9f5 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
+@@ -27,6 +27,7 @@ import kotlinx.serialization.json.jsonPrimitive
+ import java.io.BufferedReader
+ import java.io.InputStreamReader
+ import java.net.URI
++import java.util.concurrent.atomic.AtomicBoolean
+ import javax.inject.Inject
+ 
+ /**
+@@ -103,7 +104,9 @@ class CloudflareTunnelProvider
+                 val proc = pb.start()
+                 process = proc
+ 
++                val rateLimited = AtomicBoolean(false)
+                 launchStderrReader(proc) { line ->
++                    if (isQuickTunnelRateLimited(line)) rateLimited.set(true)
+                     val match = TUNNEL_URL_REGEX.find(line)
+                     if (match != null && _status.value is TunnelStatus.Connecting) {
+                         val url = match.value
+@@ -115,7 +118,7 @@ class CloudflareTunnelProvider
+                             )
+                     }
+                 }
+-                startProcessMonitor(proc)
++                startProcessMonitor(proc, rateLimited)
+             } catch (
+                 @Suppress("TooGenericExceptionCaught") e: Exception,
+             ) {
+@@ -257,7 +260,10 @@ class CloudflareTunnelProvider
+                 }
+         }
+ 
+-        private fun startProcessMonitor(proc: Process) {
++        private fun startProcessMonitor(
++            proc: Process,
++            rateLimited: AtomicBoolean? = null,
++        ) {
+             processMonitorJob =
+                 scope.launch {
+                     // Give the process a moment to start before monitoring exit
+@@ -266,14 +272,18 @@ class CloudflareTunnelProvider
+                     @Suppress("BlockingMethodInNonBlockingContext")
+                     val exitCode = proc.waitFor()
+ 
+-                    if (isActive && _status.value !is TunnelStatus.Disconnected) {
+-                        Log.w(TAG, "cloudflared process exited unexpectedly with code $exitCode")
+-                        _status.value =
+-                            TunnelStatus.Error(
+-                                "cloudflared process exited unexpectedly (code $exitCode)",
+-                            )
+-                        mutex.withLock {
++                    // Drain stderr before classifying an early provisioning failure.
++                    withTimeoutOrNull(2_000L) { stderrReaderJob?.join() }
++                    mutex.withLock {
++                        if (isActive && process === proc && _status.value !is TunnelStatus.Disconnected) {
++                            val limited = rateLimited?.get() == true &&
++                                _status.value is TunnelStatus.Connecting
+                             process = null
++                            Log.w(TAG, "cloudflared process exited unexpectedly with code $exitCode")
++                            _status.value = TunnelStatus.Error(
++                                if (limited) QUICK_TUNNEL_RATE_LIMIT_MESSAGE
++                                else "cloudflared process exited unexpectedly (code $exitCode)",
++                            )
+                         }
+                     }
+                 }
+@@ -287,6 +297,16 @@ class CloudflareTunnelProvider
+ 
+         companion object {
+             private const val TAG = "MCP:CloudflareTunnel"
++            internal const val QUICK_TUNNEL_RATE_LIMIT_MESSAGE =
++                "Cloudflare HTTP 429: 임시 터널 생성 요청이 제한됐습니다. " +
++                    "잠시 후 다시 시도하거나 계정 터널, ngrok, 직접 연결 또는 ARC Relay를 사용하세요."
++            private val QUICK_TUNNEL_RATE_LIMIT = Regex(
++                "^quick tunnel provisioning failed with status 429(?:[:\\s]|$)",
++                RegexOption.IGNORE_CASE,
++            )
++            internal fun isQuickTunnelRateLimited(line: String): Boolean =
++                QUICK_TUNNEL_RATE_LIMIT.containsMatchIn(line.trim())
++
+             internal val TUNNEL_URL_REGEX =
+                 Regex("https://[-a-zA-Z0-9]+\\.trycloudflare\\.com")
+             internal const val SHUTDOWN_TIMEOUT_MS = 5_000L
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt
-index 6712af2..98ac4fe 100644
+index 6712af207c09da55e57fbfb074d545df952620b8..98ac4feb8431c986c20660d16e8710d634eea577 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/MainActivity.kt
 @@ -106,6 +106,9 @@ class MainActivity : ComponentActivity() {
@@ -1329,9 +1881,72 @@ index 6712af2..98ac4fe 100644
          viewModel.refreshPermissionStatus(this)
          // The device's addresses may have changed meanwhile (the Specific IP must be one of them)
          viewModel.refreshListenerCheck()
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCard.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCard.kt
+index f1960212c32164351f30f6b31c0bd3218ed083e9..ebafe51ebbd17e5bda1f0e6cb5ad0d3e64ff1287 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCard.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCard.kt
+@@ -57,6 +57,7 @@ fun ServerStatusCard(
+     mcpStartBlockedMessage: String? = null,
+     channelStatusKnown: Boolean = true,
+     mcpBusy: Boolean = false,
++    controlActions: Boolean = false,
+ ) {
+     ElevatedCard(
+         modifier = modifier.fillMaxWidth(),
+@@ -73,14 +74,15 @@ fun ServerStatusCard(
+ 
+             // MCP Server row
+             ServiceRow(
+-                label = stringResource(R.string.server_service_mcp),
++                label = stringResource(if (controlActions) R.string.arc_control_label else R.string.server_service_mcp),
+                 statusText = serverStatusToText(serverStatus),
+                 statusColor = serverStatusToColor(serverStatus, isSystemInDarkTheme()),
+-                running = serverStatus is ServerStatus.Running,
++                running = serverStatus is ServerStatus.Running || serverStatus is ServerStatus.Starting,
+                 transientStatus = serverStatus is ServerStatus.Starting || serverStatus is ServerStatus.Stopping,
+                 buttonEnabled = mcpStartStopButtonEnabled(serverStatus, startEnabled, mcpStartBlockedMessage != null),
+-                onButtonClick = if (serverStatus is ServerStatus.Running) onMcpStopClick else onMcpStartClick,
++                onButtonClick = if (serverStatus is ServerStatus.Running || serverStatus is ServerStatus.Starting) onMcpStopClick else onMcpStartClick,
+                 busy = mcpBusy,
++                controlActions = controlActions,
+             )
+             if (mcpStartBlockedVisible(serverStatus, mcpStartBlockedMessage)) {
+                 Text(
+@@ -117,7 +119,7 @@ internal fun mcpStartStopButtonEnabled(
+     startBlocked: Boolean = false,
+ ): Boolean =
+     when (status) {
+-        is ServerStatus.Running -> true
++        is ServerStatus.Running, ServerStatus.Starting -> true
+         is ServerStatus.Stopped, is ServerStatus.Error -> startEnabled && !startBlocked
+         else -> false
+     }
+@@ -148,6 +150,7 @@ private fun ServiceRow(
+     buttonEnabled: Boolean,
+     onButtonClick: () -> Unit,
+     busy: Boolean = false,
++    controlActions: Boolean = false,
+ ) {
+     // Spoken: the action and the service ("Stop MCP Server"); the service and its status as one ("MCP Server, Running")
+     val buttonDescription =
+@@ -216,7 +219,13 @@ private fun ServiceRow(
+             }
+             // On the text: the button reads its content, and the description replaces the bare "Stop"
+             Text(
+-                text = stringResource(if (running) R.string.server_action_stop else R.string.server_action_start),
++                text = stringResource(
++                    if (controlActions) {
++                        if (running) R.string.arc_control_disable else R.string.arc_control_enable
++                    } else {
++                        if (running) R.string.server_action_stop else R.string.server_action_start
++                    },
++                ),
+                 modifier = Modifier.semantics { contentDescription = buttonDescription },
+             )
+         }
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/BrcReverseCard.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/BrcReverseCard.kt
 new file mode 100644
-index 0000000..f43c8fb
+index 0000000000000000000000000000000000000000..abeb11d22dfdc4864f7928c1d25e0c74c81d3bc1
 --- /dev/null
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/BrcReverseCard.kt
 @@ -0,0 +1,132 @@
@@ -1467,39 +2082,516 @@ index 0000000..f43c8fb
 +        dismissButton = { TextButton(onClick = { confirm = false }) { Text("취소") } },
 +    )
 +}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ControlModeCard.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ControlModeCard.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..4844e6f0acdda69f5d4e8e75edca2796e45e6a1b
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ControlModeCard.kt
+@@ -0,0 +1,52 @@
++package com.danielealbano.androidremotecontrolmcp.ui.screens
++
++import android.widget.Toast
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.ElevatedCard
++import androidx.compose.material3.FilterChip
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.unit.dp
++import com.danielealbano.androidremotecontrolmcp.R
++import com.danielealbano.androidremotecontrolmcp.data.model.ServerStatus
++import com.danielealbano.androidremotecontrolmcp.services.mcp.ControlMode
++import com.danielealbano.androidremotecontrolmcp.services.mcp.ControlPreferences
++
++@Composable
++fun ControlModeCard(mode: ControlMode, status: ServerStatus) {
++    val context = LocalContext.current
++    val canChange = status is ServerStatus.Stopped || status is ServerStatus.Error
++    ElevatedCard(Modifier.fillMaxWidth()) {
++        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++            Text(stringResource(R.string.arc_control_mode), style = MaterialTheme.typography.titleMedium)
++            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                ControlMode.entries.forEach { option ->
++                    FilterChip(
++                        selected = mode == option,
++                        enabled = canChange,
++                        onClick = {
++                            if (!ControlPreferences.select(context, option)) {
++                                Toast.makeText(context, R.string.arc_control_stop_first, Toast.LENGTH_SHORT).show()
++                            }
++                        },
++                        label = {
++                            Text(stringResource(if (option == ControlMode.RELAY) R.string.arc_control_relay else R.string.arc_control_independent))
++                        },
++                    )
++                }
++            }
++            Text(
++                stringResource(if (mode == ControlMode.RELAY) R.string.arc_control_relay_info else R.string.arc_control_independent_info),
++                style = MaterialTheme.typography.bodySmall,
++            )
++        }
++    }
++}
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
-index 485939b..ccdef87 100644
+index 485939ba051e99b44607ac06b4174cfcb1af68f0..949a658c6f287687208b3fd9b438965e20da1509 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/ServerScreen.kt
-@@ -99,6 +99,7 @@ fun ServerScreen(
+@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
+ import androidx.compose.material3.TextButton
+ import androidx.compose.material3.TopAppBar
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+@@ -51,6 +52,9 @@ import com.danielealbano.androidremotecontrolmcp.R
+ import com.danielealbano.androidremotecontrolmcp.data.model.BindingAddress
+ import com.danielealbano.androidremotecontrolmcp.data.model.ServerStatus
+ import com.danielealbano.androidremotecontrolmcp.data.model.TunnelProviderType
++import com.danielealbano.androidremotecontrolmcp.services.mcp.ControlMode
++import com.danielealbano.androidremotecontrolmcp.services.mcp.ControlPreferences
++import com.danielealbano.androidremotecontrolmcp.services.mcp.BrcReverseConnection
+ import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelCtAlert
+ import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelServiceProblem
+ import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelStatusPage
+@@ -99,6 +103,18 @@ fun ServerScreen(
      val tunnelStatus by viewModel.tunnelStatus.collectAsStateWithLifecycle()
      val listenerCheck by viewModel.listenerCheck.collectAsStateWithLifecycle()
  
-+    val reverseRegistered by com.danielealbano.androidremotecontrolmcp.services.mcp.BrcReverseConnection.registered.collectAsStateWithLifecycle()
++    val reverseRegistered by BrcReverseConnection.registered.collectAsStateWithLifecycle()
++    val mode by ControlPreferences.mode.collectAsStateWithLifecycle()
++    val relayOnly = mode == ControlMode.RELAY
++    LaunchedEffect(context) {
++        ControlPreferences.readMode(context)
++        BrcReverseConnection.refresh(context)
++    }
++    val startBlocked = if (relayOnly) {
++        if (!reverseRegistered) stringResource(R.string.arc_control_register_first) else null
++    } else if (!serverConfig.oauthEnabled && (!serverConfig.bearerTokenEnabled || serverConfig.bearerToken.isBlank())) {
++        stringResource(R.string.arc_control_auth_required)
++    } else listenerCheck.startError
      val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
      val isBatteryOptimizationIgnored by viewModel.isBatteryOptimizationIgnored.collectAsStateWithLifecycle()
      val pendingApprovalCount by viewModel.pendingApprovalCount.collectAsStateWithLifecycle()
-@@ -159,7 +160,7 @@ fun ServerScreen(
-                 onDismiss = { arcTunnelViewModel.dismissCtAlert() },
-             )
+@@ -131,7 +147,7 @@ fun ServerScreen(
+                 Spacer(Modifier.height(16.dp))
+             }
+ 
+-            if (!serverConfig.oauthEnabled && !serverConfig.bearerTokenEnabled) {
++            if (!relayOnly && !serverConfig.oauthEnabled && !serverConfig.bearerTokenEnabled) {
+                 NoAuthWarningCard()
+                 Spacer(Modifier.height(16.dp))
+             }
+@@ -143,7 +159,7 @@ fun ServerScreen(
+                 Spacer(Modifier.height(16.dp))
+             }
+ 
+-            if (pendingApprovalCount > 0) {
++            if (!relayOnly && pendingApprovalCount > 0) {
+                 PendingApprovalsCard(
+                     count = pendingApprovalCount,
+                     onClick = { context.startActivity(Intent(context, ApprovalActivity::class.java)) },
+@@ -151,15 +167,17 @@ fun ServerScreen(
+                 Spacer(Modifier.height(16.dp))
+             }
+ 
+-            ArcTunnelServiceProblemCard(tunnelServiceProblem)
++            if (!relayOnly) {
++                ArcTunnelServiceProblemCard(tunnelServiceProblem)
+ 
+-            ArcTunnelCtAlertCard(
+-                alert = ctAlert,
+-                onChangeName = onNavigateToTunnelSettings,
+-                onDismiss = { arcTunnelViewModel.dismissCtAlert() },
+-            )
++                ArcTunnelCtAlertCard(
++                    alert = ctAlert,
++                    onChangeName = onNavigateToTunnelSettings,
++                    onDismiss = { arcTunnelViewModel.dismissCtAlert() },
++                )
++            }
  
 -            if (serverConfig.bindingAddress == BindingAddress.LOCALHOST && !serverConfig.tunnelEnabled) {
-+            if (serverConfig.bindingAddress == BindingAddress.LOCALHOST && !serverConfig.tunnelEnabled && !reverseRegistered) {
++            if (!relayOnly && serverConfig.bindingAddress == BindingAddress.LOCALHOST && !serverConfig.tunnelEnabled) {
                  NetworkAccessSuggestionCard(
                      enabled = serverStatus is ServerStatus.Stopped,
                      onEnableFreeTunnel = {
-@@ -209,6 +210,9 @@ fun ServerScreen(
+@@ -186,6 +204,9 @@ fun ServerScreen(
+                 Spacer(Modifier.height(16.dp))
+             }
+ 
++            ControlModeCard(mode, serverStatus)
++            Spacer(Modifier.height(16.dp))
++
+             ServerStatusCard(
+                 serverStatus = serverStatus,
+                 channelStatus = channelStatus,
+@@ -203,41 +224,47 @@ fun ServerScreen(
+                 },
+                 onChannelStopClick = { channelViewModel.stopChannel() },
+                 startEnabled = isAccessibilityEnabled,
+-                mcpStartBlockedMessage = listenerCheck.startError,
+-                mcpBusy = renewal.inProgress,
++                mcpStartBlockedMessage = startBlocked,
++                mcpBusy = !relayOnly && renewal.inProgress,
++                controlActions = true,
+             )
  
              Spacer(Modifier.height(16.dp))
  
-+            BrcReverseCard()
-+            Spacer(Modifier.height(16.dp))
+-            ConnectionInfoCard(
+-                bindingAddress = serverConfig.bindingAddress,
+-                bindHost = serverConfig.bindHost,
+-                ipAddress = deviceIp,
+-                port = serverConfig.port,
+-                httpsEnabled = serverConfig.httpsEnabled,
+-                bearerToken = serverConfig.bearerToken,
+-                tunnelEnabled = serverConfig.tunnelEnabled,
+-                serverStatus = serverStatus,
+-                tunnelStatus = tunnelStatus,
+-                renewal = renewal,
+-                onCancelRenewal = { viewModel.stopServer(context) },
+-                onRetryRenewal = arcTunnelRenewalViewModel::retry,
+-                specificAddressRefused = listenerCheck.specificAddressError != null,
+-                onCopyAll = { text ->
+-                    scope.launch {
+-                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Server details", text)))
+-                        Toast.makeText(context, copiedToClipboardMessage, Toast.LENGTH_SHORT).show()
+-                    }
+-                },
+-                onShare = { text ->
+-                    val intent =
+-                        Intent(Intent.ACTION_SEND).apply {
+-                            type = "text/plain"
+-                            putExtra(Intent.EXTRA_TEXT, text)
++            if (relayOnly) {
++                BrcReverseCard()
++                Spacer(Modifier.height(16.dp))
++            } else {
++                ConnectionInfoCard(
++                    bindingAddress = serverConfig.bindingAddress,
++                    bindHost = serverConfig.bindHost,
++                    ipAddress = deviceIp,
++                    port = serverConfig.port,
++                    httpsEnabled = serverConfig.httpsEnabled,
++                    bearerToken = serverConfig.bearerToken,
++                    tunnelEnabled = serverConfig.tunnelEnabled,
++                    serverStatus = serverStatus,
++                    tunnelStatus = tunnelStatus,
++                    renewal = renewal,
++                    onCancelRenewal = { viewModel.stopServer(context) },
++                    onRetryRenewal = arcTunnelRenewalViewModel::retry,
++                    specificAddressRefused = listenerCheck.specificAddressError != null,
++                    onCopyAll = { text ->
++                        scope.launch {
++                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Server details", text)))
++                            Toast.makeText(context, copiedToClipboardMessage, Toast.LENGTH_SHORT).show()
+                         }
+-                    context.startActivity(Intent.createChooser(intent, null))
+-                },
+-            )
++                    },
++                    onShare = { text ->
++                        val intent =
++                            Intent(Intent.ACTION_SEND).apply {
++                                type = "text/plain"
++                                putExtra(Intent.EXTRA_TEXT, text)
++                            }
++                        context.startActivity(Intent.createChooser(intent, null))
++                    },
++                )
++            }
+ 
+             Spacer(Modifier.height(16.dp))
+ 
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/GeneralSettingsScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/GeneralSettingsScreen.kt
+index 50d5f8a52753a5be31c7b1598696ec47021118ee..4fe859e02168c7162e50f11dc9e977d9f7c6c028 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/GeneralSettingsScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/GeneralSettingsScreen.kt
+@@ -29,6 +29,10 @@ import androidx.compose.material3.TextButton
+ import androidx.compose.material3.TopAppBar
+ import androidx.compose.material3.minimumInteractiveComponentSize
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.ui.platform.LocalContext
++import com.danielealbano.androidremotecontrolmcp.services.mcp.ControlMode
++import com.danielealbano.androidremotecontrolmcp.services.mcp.ControlPreferences
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+@@ -64,6 +68,9 @@ fun GeneralSettingsScreen(
+     val deviceSlugInput by viewModel.deviceSlugInput.collectAsStateWithLifecycle()
+     val deviceSlugError by viewModel.deviceSlugError.collectAsStateWithLifecycle()
+ 
++    val context = LocalContext.current
++    val mode by ControlPreferences.mode.collectAsStateWithLifecycle()
++    LaunchedEffect(context) { ControlPreferences.readMode(context) }
+     val isEnabled =
+         serverStatus !is ServerStatus.Running &&
+             serverStatus !is ServerStatus.Starting
+@@ -105,93 +112,95 @@ fun GeneralSettingsScreen(
+                     .verticalScroll(rememberScrollState())
+                     .padding(16.dp),
+         ) {
+-            // Binding Address Selector
+-            Text(
+-                text = stringResource(R.string.config_binding_address_label),
+-                style = MaterialTheme.typography.labelLarge,
+-            )
+-            Spacer(modifier = Modifier.height(4.dp))
+-            val options = BindingAddress.entries
+-            // Equal heights: some labels wrap on a phone, the others would be shorter
+-            SingleChoiceSegmentedButtonRow(
+-                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+-            ) {
+-                options.forEachIndexed { index, address ->
+-                    SegmentedButton(
+-                        modifier = Modifier.fillMaxHeight(),
+-                        selected = address == serverConfig.bindingAddress,
+-                        onClick = {
+-                            if (bindingNeedsExposureWarning(address)) {
+-                                pendingExposedBinding = address
+-                            } else {
+-                                viewModel.updateBindingAddress(address)
+-                            }
+-                        },
+-                        shape =
+-                            SegmentedButtonDefaults.itemShape(
+-                                index = index,
+-                                count = options.size,
+-                            ),
+-                        enabled = isEnabled,
+-                    ) {
+-                        Text(
+-                            text =
+-                                when (address) {
+-                                    BindingAddress.LOCALHOST -> stringResource(R.string.config_binding_localhost)
+-                                    BindingAddress.NETWORK -> stringResource(R.string.config_binding_network)
+-                                    BindingAddress.SPECIFIC -> stringResource(R.string.config_binding_specific)
+-                                },
+-                        )
++            if (mode != ControlMode.RELAY) {
++                // Binding Address Selector
++                Text(
++                    text = stringResource(R.string.config_binding_address_label),
++                    style = MaterialTheme.typography.labelLarge,
++                )
++                Spacer(modifier = Modifier.height(4.dp))
++                val options = BindingAddress.entries
++                // Equal heights: some labels wrap on a phone, the others would be shorter
++                SingleChoiceSegmentedButtonRow(
++                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
++                ) {
++                    options.forEachIndexed { index, address ->
++                        SegmentedButton(
++                            modifier = Modifier.fillMaxHeight(),
++                            selected = address == serverConfig.bindingAddress,
++                            onClick = {
++                                if (bindingNeedsExposureWarning(address)) {
++                                    pendingExposedBinding = address
++                                } else {
++                                    viewModel.updateBindingAddress(address)
++                                }
++                            },
++                            shape =
++                                SegmentedButtonDefaults.itemShape(
++                                    index = index,
++                                    count = options.size,
++                                ),
++                            enabled = isEnabled,
++                        ) {
++                            Text(
++                                text =
++                                    when (address) {
++                                        BindingAddress.LOCALHOST -> stringResource(R.string.config_binding_localhost)
++                                        BindingAddress.NETWORK -> stringResource(R.string.config_binding_network)
++                                        BindingAddress.SPECIFIC -> stringResource(R.string.config_binding_specific)
++                                    },
++                            )
++                        }
+                     }
+                 }
+-            }
+ 
+-            if (serverConfig.bindingAddress == BindingAddress.SPECIFIC) {
+-                Spacer(modifier = Modifier.height(8.dp))
++                if (serverConfig.bindingAddress == BindingAddress.SPECIFIC) {
++                    Spacer(modifier = Modifier.height(8.dp))
++                    OutlinedTextField(
++                        value = specificBindAddressInput,
++                        onValueChange = viewModel::updateSpecificBindAddress,
++                        label = { Text(stringResource(R.string.config_specific_ip_label)) },
++                        isError = listenerCheck.specificAddressError != null,
++                        supportingText = listenerCheck.specificAddressError?.let { { Text(it) } },
++                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
++                        singleLine = true,
++                        enabled = isEnabled,
++                        modifier = Modifier.fillMaxWidth(),
++                    )
++                }
 +
-             ConnectionInfoCard(
-                 bindingAddress = serverConfig.bindingAddress,
-                 bindHost = serverConfig.bindHost,
++                Spacer(modifier = Modifier.height(16.dp))
++
++                // Port Input
+                 OutlinedTextField(
+-                    value = specificBindAddressInput,
+-                    onValueChange = viewModel::updateSpecificBindAddress,
+-                    label = { Text(stringResource(R.string.config_specific_ip_label)) },
+-                    isError = listenerCheck.specificAddressError != null,
+-                    supportingText = listenerCheck.specificAddressError?.let { { Text(it) } },
+-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
++                    value = portInput,
++                    onValueChange = viewModel::updatePort,
++                    label = { Text(stringResource(R.string.config_port_label)) },
++                    isError = portError != null,
++                    supportingText = portError?.let { { Text(it) } },
++                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                     singleLine = true,
+                     enabled = isEnabled,
+                     modifier = Modifier.fillMaxWidth(),
+                 )
+-            }
+ 
+-            Spacer(modifier = Modifier.height(16.dp))
+-
+-            // Port Input
+-            OutlinedTextField(
+-                value = portInput,
+-                onValueChange = viewModel::updatePort,
+-                label = { Text(stringResource(R.string.config_port_label)) },
+-                isError = portError != null,
+-                supportingText = portError?.let { { Text(it) } },
+-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+-                singleLine = true,
+-                enabled = isEnabled,
+-                modifier = Modifier.fillMaxWidth(),
+-            )
+-
+-            Spacer(modifier = Modifier.height(16.dp))
++                Spacer(modifier = Modifier.height(16.dp))
+ 
+-            // Device Slug Input
+-            OutlinedTextField(
+-                value = deviceSlugInput,
+-                onValueChange = viewModel::updateDeviceSlug,
+-                label = { Text(stringResource(R.string.config_device_slug_label)) },
+-                placeholder = { Text(stringResource(R.string.config_device_slug_hint)) },
+-                isError = deviceSlugError != null,
+-                supportingText = deviceSlugError?.let { { Text(it) } },
+-                singleLine = true,
+-                enabled = isEnabled,
+-                modifier = Modifier.fillMaxWidth(),
+-            )
++                // Device Slug Input
++                OutlinedTextField(
++                    value = deviceSlugInput,
++                    onValueChange = viewModel::updateDeviceSlug,
++                    label = { Text(stringResource(R.string.config_device_slug_label)) },
++                    placeholder = { Text(stringResource(R.string.config_device_slug_hint)) },
++                    isError = deviceSlugError != null,
++                    supportingText = deviceSlugError?.let { { Text(it) } },
++                    singleLine = true,
++                    enabled = isEnabled,
++                    modifier = Modifier.fillMaxWidth(),
++                )
+ 
+-            Spacer(modifier = Modifier.height(16.dp))
++                Spacer(modifier = Modifier.height(16.dp))
++            }
+ 
+             // Tool-call Indicator Toggle
+             Row(
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/SettingsIndexScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/SettingsIndexScreen.kt
+index 5fe371f5cff826ebccfaa23f1e02f705955af392..e1ffa46b91c4b9540ae6b3f4dc991705b4d71bc3 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/SettingsIndexScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/SettingsIndexScreen.kt
+@@ -25,6 +25,12 @@ import androidx.compose.material3.ListItem
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.TopAppBar
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.ui.platform.LocalContext
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import com.danielealbano.androidremotecontrolmcp.services.mcp.ControlMode
++import com.danielealbano.androidremotecontrolmcp.services.mcp.ControlPreferences
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.vector.ImageVector
+ import androidx.compose.ui.res.stringResource
+@@ -58,6 +64,10 @@ private fun SettingsEntriesColumn(
+     onNavigate: (String) -> Unit,
+     modifier: Modifier = Modifier,
+ ) {
++    val context = LocalContext.current
++    val mode by ControlPreferences.mode.collectAsStateWithLifecycle()
++    LaunchedEffect(context) { ControlPreferences.readMode(context) }
++    val relayOnly = mode == ControlMode.RELAY
+     Column(modifier = modifier) {
+         SettingsEntry(
+             icon = Icons.Default.Tune,
+@@ -65,30 +75,34 @@ private fun SettingsEntriesColumn(
+             subtitle = stringResource(R.string.settings_general_subtitle),
+             onClick = { onNavigate(SettingsRoute.General.route) },
+         )
+-        SettingsEntry(
+-            icon = Icons.Default.Key,
+-            title = stringResource(R.string.settings_access_title),
+-            subtitle = stringResource(R.string.settings_access_subtitle),
+-            onClick = { onNavigate(SettingsRoute.Access.route) },
+-        )
+-        SettingsEntry(
+-            icon = Icons.Default.Lock,
+-            title = stringResource(R.string.settings_security_title),
+-            subtitle = stringResource(R.string.settings_security_subtitle),
+-            onClick = { onNavigate(SettingsRoute.Security.route) },
+-        )
++        if (!relayOnly) {
++            SettingsEntry(
++                icon = Icons.Default.Key,
++                title = stringResource(R.string.settings_access_title),
++                subtitle = stringResource(R.string.settings_access_subtitle),
++                onClick = { onNavigate(SettingsRoute.Access.route) },
++            )
++            SettingsEntry(
++                icon = Icons.Default.Lock,
++                title = stringResource(R.string.settings_security_title),
++                subtitle = stringResource(R.string.settings_security_subtitle),
++                onClick = { onNavigate(SettingsRoute.Security.route) },
++            )
++        }
+         SettingsEntry(
+             icon = Icons.Default.Shield,
+             title = stringResource(R.string.settings_privacy_title),
+             subtitle = stringResource(R.string.settings_privacy_subtitle),
+             onClick = { onNavigate(SettingsRoute.Privacy.route) },
+         )
+-        SettingsEntry(
+-            icon = Icons.Default.Cloud,
+-            title = stringResource(R.string.settings_tunnel_title),
+-            subtitle = stringResource(R.string.settings_tunnel_subtitle),
+-            onClick = { onNavigate(SettingsRoute.Tunnel.route) },
+-        )
++        if (!relayOnly) {
++            SettingsEntry(
++                icon = Icons.Default.Cloud,
++                title = stringResource(R.string.settings_tunnel_title),
++                subtitle = stringResource(R.string.settings_tunnel_subtitle),
++                onClick = { onNavigate(SettingsRoute.Tunnel.route) },
++            )
++        }
+         SettingsEntry(
+             icon = Icons.Default.Build,
+             title = stringResource(R.string.settings_mcp_tools_title),
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/StorageSettingsScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/StorageSettingsScreen.kt
-index a0a63a3..6977e70 100644
+index a0a63a3a0b3323689535795876ccf2fa50a348ef..6977e70147673064aa7fc091c997dcec7639c569 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/StorageSettingsScreen.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/StorageSettingsScreen.kt
 @@ -178,6 +178,9 @@ fun StorageSettingsScreen(
@@ -1737,9 +2829,18 @@ index a0a63a3..6977e70 100644
  internal fun builtinRequestPermissions(builtin: BuiltinStorageLocation?): List<String> {
      val readMediaPermissions =
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
-index b58486a..19369fa 100644
+index b58486ad756bb9b76c878fbdddd510af2a360325..026e8d22eaa7b9537cac2c08ea25769eafbc244c 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/MainViewModel.kt
+@@ -321,7 +321,7 @@ class MainViewModel
+             // would be shown for good (a second tap meanwhile is ignored by the service)
+             val intent =
+                 Intent(context, McpServerService::class.java).apply {
+-                    action = McpServerService.ACTION_START
++                    action = McpServerService.ACTION_ENABLE_LOCAL
+                 }
+             context.startForegroundService(intent)
+         }
 @@ -465,6 +465,27 @@ class MainViewModel
              }
          }
@@ -1769,7 +2870,7 @@ index b58486a..19369fa 100644
          fun updateLocationAllowWrite(
              locationId: String,
 diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
-index de9c294..8da57ca 100644
+index de9c29474bb15eadc69330aaec319949e1a618f0..9ef079029bb8fbd7e1655e32bdf8aa1e5f8f2fe3 100644
 --- a/app/src/main/res/values-ko/strings.xml
 +++ b/app/src/main/res/values-ko/strings.xml
 @@ -300,7 +300,7 @@
@@ -1797,7 +2898,7 @@ index de9c294..8da57ca 100644
      <string name="storage_file_size_limit_label">파일 크기 제한(MB)</string>
      <string name="storage_file_size_limit_error">%1$d~%2$d MB 사이여야 합니다.</string>
      <string name="storage_download_timeout_label">다운로드 제한 시간(초)</string>
-@@ -478,4 +478,15 @@
+@@ -478,4 +478,26 @@
      <string name="privacy_card_title">개인정보 노출이 걱정되나요?</string>
      <string name="privacy_card_action">개인정보 보호 모드 설정</string>
      <string name="privacy_card_dismiss">닫기</string>
@@ -1812,10 +2913,21 @@ index de9c294..8da57ca 100644
 +    <string name="storage_os_access_full">Android 권한: 지원되는 미디어 전체</string>
 +    <string name="storage_os_access_partial">Android 권한: 선택한 미디어</string>
 +    <string name="storage_os_access_owned">Android 권한: 앱 소유 파일만</string>
++    <string name="arc_control_label">기기 제어</string>
++    <string name="arc_control_enable">활성화</string>
++    <string name="arc_control_disable">비활성화</string>
++    <string name="arc_control_mode">연결 방식</string>
++    <string name="arc_control_relay">ARC Relay</string>
++    <string name="arc_control_independent">직접 연결 / 터널</string>
++    <string name="arc_control_relay_info">등록된 계정으로 연결합니다. 로컬 HTTP 포트와 Bearer 토큰이 필요하지 않습니다. 이 방식에서는 HTTP 파일 공유 링크를 사용할 수 없습니다.</string>
++    <string name="arc_control_independent_info">직접 연결, Cloudflare, ngrok 등 지원되는 터널을 사용합니다. 접근 인증, 네트워크 및 터널 설정을 구성하세요.</string>
++    <string name="arc_control_register_first">먼저 ARC Relay에 기기를 등록하세요.</string>
++    <string name="arc_control_auth_required">먼저 Bearer 또는 OAuth 인증을 활성화하세요.</string>
++    <string name="arc_control_stop_first">제어를 비활성화한 후 연결 방식을 변경하세요.</string>
  </resources>
 \ No newline at end of file
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index dc21f04..20324dc 100644
+index dc21f0408c26333e7ad90e7e657aca1bfb4445dd..a2faaa226077e2183a34175698004e2b91c3828a 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -346,7 +346,7 @@
@@ -1843,7 +2955,7 @@ index dc21f04..20324dc 100644
      <string name="storage_file_size_limit_label">File Size Limit (MB)</string>
      <string name="storage_file_size_limit_error">Must be between %1$d and %2$d MB</string>
      <string name="storage_download_timeout_label">Download Timeout (seconds)</string>
-@@ -536,4 +536,15 @@
+@@ -536,4 +536,26 @@
      <string name="privacy_card_title">Worried about personal data?</string>
      <string name="privacy_card_action">Set up Privacy Mode</string>
      <string name="privacy_card_dismiss">Dismiss</string>
@@ -1858,9 +2970,20 @@ index dc21f04..20324dc 100644
 +    <string name="storage_os_access_full">Android permission: all supported media</string>
 +    <string name="storage_os_access_partial">Android permission: selected media</string>
 +    <string name="storage_os_access_owned">Android permission: app-owned files only</string>
++    <string name="arc_control_label">Device control</string>
++    <string name="arc_control_enable">Enable</string>
++    <string name="arc_control_disable">Disable</string>
++    <string name="arc_control_mode">Connection method</string>
++    <string name="arc_control_relay">ARC Relay</string>
++    <string name="arc_control_independent">Direct / tunnel</string>
++    <string name="arc_control_relay_info">Connect with a registered account. No local HTTP port or Bearer token is needed. HTTP file-sharing links are unavailable in this mode.</string>
++    <string name="arc_control_independent_info">Use your own MCP client, Cloudflare, ngrok or other supported tunnel. Configure access, network and tunnel settings.</string>
++    <string name="arc_control_register_first">Register the device with ARC Relay first.</string>
++    <string name="arc_control_auth_required">Enable Bearer or OAuth authentication first.</string>
++    <string name="arc_control_stop_first">Disable control before changing the connection method.</string>
  </resources>
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImplTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImplTest.kt
-index 73a32fd..1a25aff 100644
+index 73a32fdab5d69ab7f28e2e016a906026ee73e07a..1a25affbd422b687ff514f8b290aaf1b8053f048 100644
 --- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImplTest.kt
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/data/repository/SettingsRepositoryImplTest.kt
 @@ -2,8 +2,10 @@ package com.danielealbano.androidremotecontrolmcp.data.repository
@@ -2033,7 +3156,7 @@ index 73a32fd..1a25aff 100644
          fun `getBuiltinLocationPermissions returns empty map when no data`() =
              testScope.runTest {
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/FileToolsIntegrationTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/FileToolsIntegrationTest.kt
-index 2b35d8b..c58a1c5 100644
+index 2b35d8baa70562fbb8a78f657cc5f647ba67acda..c58a1c5ef06ff21c8d4b6ea8d71ec193b878b7b8 100644
 --- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/FileToolsIntegrationTest.kt
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/FileToolsIntegrationTest.kt
 @@ -79,8 +79,8 @@ class FileToolsIntegrationTest {
@@ -2048,7 +3171,7 @@ index 2b35d8b..c58a1c5 100644
                  assertTrue(text.contains("\"allow_write\":true"))
                  assertTrue(text.contains("\"allow_write\":false"))
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/DownloadFromUrlHandlerTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/DownloadFromUrlHandlerTest.kt
-index e904638..c0656d9 100644
+index e904638f3dae0f759adeddba759a897ceee15c31..c0656d9200a0ca42648bba9d0c31dcea46937c23 100644
 --- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/DownloadFromUrlHandlerTest.kt
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/DownloadFromUrlHandlerTest.kt
 @@ -42,6 +42,6 @@ class DownloadFromUrlHandlerTest {
@@ -2059,9 +3182,153 @@ index e904638..c0656d9 100644
 +            assertEquals("[STORAGE_IO_ERROR] download_from_url; stage=storage_access. reset", e.message)
          }
  }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlPreferencesTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlPreferencesTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..21567c9cc293c2306caacbcaf359bc0236e4c10a
+--- /dev/null
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlPreferencesTest.kt
+@@ -0,0 +1,56 @@
++package com.danielealbano.androidremotecontrolmcp.services.mcp
++
++import android.content.Context
++import android.content.SharedPreferences
++import io.mockk.every
++import io.mockk.mockk
++import org.junit.jupiter.api.Assertions.assertFalse
++import org.junit.jupiter.api.Assertions.assertTrue
++import org.junit.jupiter.api.Test
++
++class ControlPreferencesTest {
++    private fun context(commitSucceeds: Boolean = true): Context {
++        val values = mutableMapOf<String, Boolean>()
++        val pending = mutableMapOf<String, Boolean>()
++        val prefs = mockk<SharedPreferences>()
++        val editor = mockk<SharedPreferences.Editor>()
++        val context = mockk<Context>()
++        every { context.getSharedPreferences("arc_control", Context.MODE_PRIVATE) } returns prefs
++        every { prefs.contains(any()) } answers { values.containsKey(firstArg<String>()) }
++        every { prefs.getBoolean(any(), any()) } answers { values[firstArg<String>()] ?: secondArg<Boolean>() }
++        every { prefs.edit() } returns editor
++        every { editor.putBoolean(any(), any()) } answers {
++            pending[firstArg<String>()] = secondArg<Boolean>()
++            editor
++        }
++        every { editor.commit() } answers {
++            if (commitSucceeds) values.putAll(pending)
++            pending.clear()
++            commitSucceeds
++        }
++        return context
++    }
++
++    @Test
++    fun `new installation requires local enable even if running flag later becomes stale`() {
++        val context = context()
++        assertFalse(ControlPreferences.restartAllowed(context, false))
++        assertFalse(ControlPreferences.restartAllowed(context, true))
++        assertTrue(ControlPreferences.setAllowed(context, true))
++        assertTrue(ControlPreferences.restartAllowed(context, true))
++    }
++
++    @Test
++    fun `legacy running migration never overrides explicit stop`() {
++        val context = context()
++        assertTrue(ControlPreferences.restartAllowed(context, true))
++        assertTrue(ControlPreferences.setAllowed(context, false))
++        assertFalse(ControlPreferences.restartAllowed(context, true))
++        assertFalse(ControlPreferences.restartAllowed(context, false))
++    }
++
++    @Test
++    fun `failed migration cannot authorize restart`() {
++        assertFalse(ControlPreferences.restartAllowed(context(commitSucceeds = false), true))
++    }
++}
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlSessionTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlSessionTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..cd2d5ea74f59227bc351d5914aafffd120f1283b
+--- /dev/null
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/ControlSessionTest.kt
+@@ -0,0 +1,76 @@
++package com.danielealbano.androidremotecontrolmcp.services.mcp
++
++import com.danielealbano.androidremotecontrolmcp.mcp.InFlightToolCalls
++import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
++import com.danielealbano.androidremotecontrolmcp.mcp.tools.LoggedToolRegistrar
++import com.danielealbano.androidremotecontrolmcp.data.repository.ServerLogRepository
++import io.mockk.mockk
++import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
++import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequestParams
++import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
++import io.modelcontextprotocol.kotlin.sdk.types.TextContent
++import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.awaitCancellation
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.test.runTest
++import org.junit.jupiter.api.Assertions.assertEquals
++import org.junit.jupiter.api.Assertions.assertFalse
++import org.junit.jupiter.api.Assertions.assertTrue
++import org.junit.jupiter.api.Test
++
++class ControlSessionTest {
++    private fun request(name: String) = CallToolRequest(CallToolRequestParams(name = name))
++
++    @Test
++    fun `relay invokes only registered tools without any SDK server`() = runTest {
++        val session = ControlSession()
++        val registrar = LoggedToolRegistrar(
++            server = null,
++            serverLog = mockk<ServerLogRepository>(relaxed = true),
++            inFlightToolCalls = InFlightToolCalls(),
++            controlSession = session,
++        )
++        var calls = 0
++        registrar.addTool("test", "android_test", "test", ToolSchema()) {
++            calls++
++            CallToolResult(content = listOf(TextContent(text = "ok")))
++        }
++        assertEquals("ok", (registrar.invokeDirect(request("android_test")).content.single() as TextContent).text)
++        val missing = runCatching { registrar.invokeDirect(request("android_disabled")) }.exceptionOrNull()
++        assertTrue(missing is McpToolException.PermissionDenied)
++        assertEquals(1, calls)
++        session.close()
++        val stopped = runCatching { registrar.invokeDirect(request("android_test")) }.exceptionOrNull()
++        assertTrue(stopped is McpToolException.PermissionDenied)
++        assertEquals(1, calls)
++    }
++
++    @Test
++    fun `stop cancels active calls and permanently rejects new calls`() = runTest {
++        val session = ControlSession()
++        val started = CompletableDeferred<Unit>()
++        val finished = CompletableDeferred<Unit>()
++        val running = launch {
++            session.run {
++                started.complete(Unit)
++                try {
++                    awaitCancellation()
++                } finally {
++                    finished.complete(Unit)
++                }
++            }
++        }
++        started.await()
++        session.close()
++        session.close()
++        running.join()
++        assertTrue(running.isCancelled)
++        assertTrue(finished.isCompleted)
++        assertFalse(session.isOpen)
++        var entered = false
++        assertTrue(runCatching { session.run { entered = true } }.exceptionOrNull() is McpToolException.PermissionDenied)
++        assertFalse(entered)
++        assertEquals(42, ControlSession().run { 42 })
++    }
++}
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt
 new file mode 100644
-index 0000000..afdadf3
+index 0000000000000000000000000000000000000000..afdadf3e349deead25554a0a32553f801338ed1b
 --- /dev/null
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt
 @@ -0,0 +1,94 @@
@@ -2160,7 +3427,7 @@ index 0000000..afdadf3
 +    }
 +}
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderTest.kt
-index debcc9a..af827df 100644
+index debcc9a2aa18712947f0aaef73aa13ba2902c797..af827df1cdcedda16329c344b79509a02257fc48 100644
 --- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderTest.kt
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/FileOperationProviderTest.kt
 @@ -82,6 +82,7 @@ class FileOperationProviderTest {
@@ -2198,7 +3465,7 @@ index debcc9a..af827df 100644
          coEvery { mockStorageLocationProvider.isDeleteAllowed(locationId) } returns true
      }
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsTest.kt
-index db6d301..75feda3 100644
+index db6d3010dc4b522d6305c30a38fa97f968f30ab7..75feda36e9dc5e6f704f901a1c42b362ac1cab85 100644
 --- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsTest.kt
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/MediaStoreFileOperationsTest.kt
 @@ -84,6 +84,7 @@ class MediaStoreFileOperationsTest {
@@ -2294,7 +3561,7 @@ index db6d301..75feda3 100644
          fun `writeFile overwrites existing owned file`() =
              runTest {
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderTest.kt
-index 74b16c5..ee76399 100644
+index 74b16c5ca933458fd883425487e02ccdae6ced0e..ee76399d1177e63b6df570b03cb42119905c4503 100644
 --- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderTest.kt
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/storage/StorageLocationProviderTest.kt
 @@ -81,6 +81,23 @@ class StorageLocationProviderTest {
@@ -2321,93 +3588,9 @@ index 74b16c5..ee76399 100644
      @AfterEach
      fun tearDown() {
          unmockkStatic(android.util.Log::class)
-diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
---- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
-+++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
-@@ -27,6 +27,7 @@
- import java.io.BufferedReader
- import java.io.InputStreamReader
- import java.net.URI
-+import java.util.concurrent.atomic.AtomicBoolean
- import javax.inject.Inject
-
- /**
-@@ -103,7 +104,9 @@
-                 val proc = pb.start()
-                 process = proc
-
-+                val rateLimited = AtomicBoolean(false)
-                 launchStderrReader(proc) { line ->
-+                    if (isQuickTunnelRateLimited(line)) rateLimited.set(true)
-                     val match = TUNNEL_URL_REGEX.find(line)
-                     if (match != null && _status.value is TunnelStatus.Connecting) {
-                         val url = match.value
-@@ -115,7 +118,7 @@
-                             )
-                     }
-                 }
--                startProcessMonitor(proc)
-+                startProcessMonitor(proc, rateLimited)
-             } catch (
-                 @Suppress("TooGenericExceptionCaught") e: Exception,
-             ) {
-@@ -257,7 +260,10 @@
-                 }
-         }
-
--        private fun startProcessMonitor(proc: Process) {
-+        private fun startProcessMonitor(
-+            proc: Process,
-+            rateLimited: AtomicBoolean? = null,
-+        ) {
-             processMonitorJob =
-                 scope.launch {
-                     // Give the process a moment to start before monitoring exit
-@@ -266,14 +272,18 @@
-                     @Suppress("BlockingMethodInNonBlockingContext")
-                     val exitCode = proc.waitFor()
-
--                    if (isActive && _status.value !is TunnelStatus.Disconnected) {
--                        Log.w(TAG, "cloudflared process exited unexpectedly with code $exitCode")
--                        _status.value =
--                            TunnelStatus.Error(
--                                "cloudflared process exited unexpectedly (code $exitCode)",
-+                    // Drain stderr before classifying an early provisioning failure.
-+                    withTimeoutOrNull(2_000L) { stderrReaderJob?.join() }
-+                    mutex.withLock {
-+                        if (isActive && process === proc && _status.value !is TunnelStatus.Disconnected) {
-+                            val limited = rateLimited?.get() == true &&
-+                                _status.value is TunnelStatus.Connecting
-+                            process = null
-+                            Log.w(TAG, "cloudflared process exited unexpectedly with code $exitCode")
-+                            _status.value = TunnelStatus.Error(
-+                                if (limited) QUICK_TUNNEL_RATE_LIMIT_MESSAGE
-+                                else "cloudflared process exited unexpectedly (code $exitCode)",
-                             )
--                        mutex.withLock {
--                            process = null
-                         }
-                     }
-                 }
-@@ -287,6 +297,16 @@
-
-         companion object {
-             private const val TAG = "MCP:CloudflareTunnel"
-+            internal const val QUICK_TUNNEL_RATE_LIMIT_MESSAGE =
-+                "Cloudflare HTTP 429: 임시 터널 생성 요청이 제한됐습니다. " +
-+                    "잠시 후 다시 시도하거나 계정 터널, ngrok, 직접 연결 또는 ARC Relay를 사용하세요."
-+            private val QUICK_TUNNEL_RATE_LIMIT = Regex(
-+                "^quick tunnel provisioning failed with status 429(?:[:\\s]|$)",
-+                RegexOption.IGNORE_CASE,
-+            )
-+            internal fun isQuickTunnelRateLimited(line: String): Boolean =
-+                QUICK_TUNNEL_RATE_LIMIT.containsMatchIn(line.trim())
-+
-             internal val TUNNEL_URL_REGEX =
-                 Regex("https://[-a-zA-Z0-9]+\\.trycloudflare\\.com")
-             internal const val SHUTDOWN_TIMEOUT_MS = 5_000L
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareRateLimitTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareRateLimitTest.kt
 new file mode 100644
+index 0000000000000000000000000000000000000000..5eae086824f5c6026baa0f8c4c3ca774a7a29b5a
 --- /dev/null
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareRateLimitTest.kt
 @@ -0,0 +1,55 @@
@@ -2466,3 +3649,20 @@ new file mode 100644
 +        }
 +    }
 +}
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCardTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCardTest.kt
+index 54ffddf84e08490e534b309ee5dec3551adea20a..ecfb880a7b59023306ec78ee822ea7e3eb83ce6b 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCardTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/ServerStatusCardTest.kt
+@@ -23,9 +23,9 @@ class ServerStatusCardTest {
+     }
+ 
+     @Test
+-    fun `mcp disabled while starting or stopping`() {
+-        assertFalse(mcpStartStopButtonEnabled(ServerStatus.Starting, startEnabled = true))
+-        assertFalse(mcpStartStopButtonEnabled(ServerStatus.Starting, startEnabled = false))
++    fun `mcp can stop while starting but not while stopping`() {
++        assertTrue(mcpStartStopButtonEnabled(ServerStatus.Starting, startEnabled = true))
++        assertTrue(mcpStartStopButtonEnabled(ServerStatus.Starting, startEnabled = false))
+         assertFalse(mcpStartStopButtonEnabled(ServerStatus.Stopping, startEnabled = true))
+         assertFalse(mcpStartStopButtonEnabled(ServerStatus.Stopping, startEnabled = false))
+     }

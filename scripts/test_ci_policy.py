@@ -35,5 +35,11 @@ class PolicyTest(unittest.TestCase):
         text+="diff --git a/app/src/test/CloudflareTunnelIntegrationTest.kt b/app/src/test/CloudflareTunnelIntegrationTest.kt\n+test\n"
         self.assertEqual(len(tunnel_sections(text)),1)
 
+    def test_control_lifecycle_changes_gate_live_checks(self):
+        for name in ("McpServerService", "ControlSession", "ControlPreferences", "LoggedToolRegistration", "McpToolRegistration"):
+            path = "app/src/main/kotlin/" + name + ".kt"
+            text = f"diff --git a/{path} b/{path}\n+change\n"
+            self.assertEqual(len(tunnel_sections(text)), 1)
+
 if __name__=="__main__":
     unittest.main()
