@@ -76,6 +76,11 @@ def main():
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
         raise ValueError("Missing verified upstream digest")
     digest = digest[7:]
+    target_path = Path(os.environ["RUNNER_TEMP"])/"arc-network-target/release.json"
+    if target_path.exists():
+        target = json.loads(target_path.read_text(encoding="utf8"))
+        if (target.get("upstreamTag"), target.get("sourceCommit"), target.get("upstreamSha256")) != (tag, commit, digest):
+            raise ValueError("Published release upstream inputs no longer match")
     previous_path = Path(os.environ["RUNNER_TEMP"])/"arc-previous/release.json"
     previous = json.loads(previous_path.read_text(encoding="utf8")) if previous_path.exists() else None
     required = requires_live(previous, tag, commit, digest)

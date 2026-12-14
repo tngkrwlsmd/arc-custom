@@ -1,6 +1,7 @@
 """Build ARC FOSS from a verified upstream release on a GitHub-hosted Linux runner."""
 import hashlib, json, os, re, shutil, subprocess, sys, urllib.request, zipfile
 import xml.etree.ElementTree as ET
+from live_policy import classify
 from pathlib import Path
 from sdk import install
 
@@ -112,22 +113,35 @@ def main():
         if mode=="external":
             if not shutil.which("cloudflared"):raise RuntimeError("Host cloudflared required for live integration")
             run(["cloudflared","--version"])
-        run(common+[":app:testFossDebugUnitTest","-PARC_TEST_SCOPE="+scope],src)
+        exit_code=0
+        try:
+            run(common+[":app:testFossDebugUnitTest","-PARC_TEST_SCOPE="+scope],src)
+        except subprocess.CalledProcessError as e:
+            if mode!="external":
+                raise
+            exit_code=e.returncode
         reports=src/"app/build/test-results/testFossDebugUnitTest"
         report=[ET.parse(p).getroot() for p in reports.glob("TEST-*.xml")]
         cases=[c for suite in report for c in suite.findall("testcase")]
         failed=[c for c in cases if c.find("failure") is not None or c.find("error") is not None]
         skipped=[c for c in cases if c.find("skipped") is not None]
         live=[c for c in cases if c.get("classname","").endswith(("CloudflareTunnelIntegrationTest","NgrokTunnelIntegrationTest"))]
-        if not cases or failed:raise ValueError("Test results absent or failed")
+        if not cases:raise ValueError("Test results absent")
+        if mode=="test" and failed:raise ValueError("Required tests failed")
         if mode=="test" and live:raise ValueError("External tests leaked into required tests")
-        if mode=="test" and (skipped or not any(c.get("classname","").endswith("CloudflareTunnelProviderTest") for c in cases)):
+        if mode=="test" and (skipped or not all(any(c.get("classname","").endswith(name) for c in cases) for name in ("CloudflareTunnelProviderTest","CloudflareRateLimitTest"))):
             raise ValueError("Required test coverage incomplete")
-        if mode=="external" and (len(live)!=len(cases) or not any(c.get("classname","").endswith("CloudflareTunnelIntegrationTest") and c.find("skipped") is None for c in live)):
-            raise ValueError("Live Cloudflare test not executed")
+        if mode=="external":
+            live_result=classify(report,exit_code)
         out=ROOT/"out"
         out.mkdir(exist_ok=False)
         receipt={**provenance,"scope":scope,"tests":len(cases),"passed":len(cases)-len(skipped),"skipped":len(skipped),"failures":0}
+        if mode=="external":
+            receipt.update(live_result)
+            summary=os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary:
+                with open(summary,"a",encoding="utf8") as f:
+                    f.write("### Live tunnel verification\n\n" + json.dumps(live_result) + "\n")
         (out/"test.json").write_text(json.dumps(receipt,indent=2)+"\n")
         print("Test receipt",json.dumps(receipt))
         return

@@ -2321,3 +2321,148 @@ index 74b16c5..ee76399 100644
      @AfterEach
      fun tearDown() {
          unmockkStatic(android.util.Log::class)
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareTunnelProvider.kt
+@@ -27,6 +27,7 @@
+ import java.io.BufferedReader
+ import java.io.InputStreamReader
+ import java.net.URI
++import java.util.concurrent.atomic.AtomicBoolean
+ import javax.inject.Inject
+
+ /**
+@@ -103,7 +104,9 @@
+                 val proc = pb.start()
+                 process = proc
+
++                val rateLimited = AtomicBoolean(false)
+                 launchStderrReader(proc) { line ->
++                    if (isQuickTunnelRateLimited(line)) rateLimited.set(true)
+                     val match = TUNNEL_URL_REGEX.find(line)
+                     if (match != null && _status.value is TunnelStatus.Connecting) {
+                         val url = match.value
+@@ -115,7 +118,7 @@
+                             )
+                     }
+                 }
+-                startProcessMonitor(proc)
++                startProcessMonitor(proc, rateLimited)
+             } catch (
+                 @Suppress("TooGenericExceptionCaught") e: Exception,
+             ) {
+@@ -257,7 +260,10 @@
+                 }
+         }
+
+-        private fun startProcessMonitor(proc: Process) {
++        private fun startProcessMonitor(
++            proc: Process,
++            rateLimited: AtomicBoolean? = null,
++        ) {
+             processMonitorJob =
+                 scope.launch {
+                     // Give the process a moment to start before monitoring exit
+@@ -266,14 +272,18 @@
+                     @Suppress("BlockingMethodInNonBlockingContext")
+                     val exitCode = proc.waitFor()
+
+-                    if (isActive && _status.value !is TunnelStatus.Disconnected) {
+-                        Log.w(TAG, "cloudflared process exited unexpectedly with code $exitCode")
+-                        _status.value =
+-                            TunnelStatus.Error(
+-                                "cloudflared process exited unexpectedly (code $exitCode)",
++                    // Drain stderr before classifying an early provisioning failure.
++                    withTimeoutOrNull(2_000L) { stderrReaderJob?.join() }
++                    mutex.withLock {
++                        if (isActive && process === proc && _status.value !is TunnelStatus.Disconnected) {
++                            val limited = rateLimited?.get() == true &&
++                                _status.value is TunnelStatus.Connecting
++                            process = null
++                            Log.w(TAG, "cloudflared process exited unexpectedly with code $exitCode")
++                            _status.value = TunnelStatus.Error(
++                                if (limited) QUICK_TUNNEL_RATE_LIMIT_MESSAGE
++                                else "cloudflared process exited unexpectedly (code $exitCode)",
+                             )
+-                        mutex.withLock {
+-                            process = null
+                         }
+                     }
+                 }
+@@ -287,6 +297,16 @@
+
+         companion object {
+             private const val TAG = "MCP:CloudflareTunnel"
++            internal const val QUICK_TUNNEL_RATE_LIMIT_MESSAGE =
++                "Cloudflare HTTP 429: 임시 터널 생성 요청이 제한됐습니다. " +
++                    "잠시 후 다시 시도하거나 계정 터널, ngrok, 직접 연결 또는 ARC Relay를 사용하세요."
++            private val QUICK_TUNNEL_RATE_LIMIT = Regex(
++                "^quick tunnel provisioning failed with status 429(?:[:\\s]|$)",
++                RegexOption.IGNORE_CASE,
++            )
++            internal fun isQuickTunnelRateLimited(line: String): Boolean =
++                QUICK_TUNNEL_RATE_LIMIT.containsMatchIn(line.trim())
++
+             internal val TUNNEL_URL_REGEX =
+                 Regex("https://[-a-zA-Z0-9]+\\.trycloudflare\\.com")
+             internal const val SHUTDOWN_TIMEOUT_MS = 5_000L
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareRateLimitTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareRateLimitTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/tunnel/CloudflareRateLimitTest.kt
+@@ -0,0 +1,55 @@
++package com.danielealbano.androidremotecontrolmcp.services.tunnel
++
++import com.danielealbano.androidremotecontrolmcp.data.model.ServerConfig
++import com.danielealbano.androidremotecontrolmcp.data.model.TunnelStatus
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withTimeout
++import java.io.File
++import org.junit.jupiter.api.Assertions.assertEquals
++import org.junit.jupiter.api.Assertions.assertFalse
++import org.junit.jupiter.api.Assertions.assertTrue
++import org.junit.jupiter.api.Test
++
++class CloudflareRateLimitTest {
++    @Test
++    fun recognizesOnlyExplicitQuickTunnelProvisioning429() {
++        assertTrue(CloudflareTunnelProvider.isQuickTunnelRateLimited(
++            "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed",
++        ))
++        assertTrue(CloudflareTunnelProvider.isQuickTunnelRateLimited(
++            "quick tunnel provisioning failed with status 429",
++        ))
++        assertFalse(CloudflareTunnelProvider.isQuickTunnelRateLimited("HTTP 429 from local MCP"))
++        assertFalse(CloudflareTunnelProvider.isQuickTunnelRateLimited(
++            "quick tunnel provisioning failed with status 4290",
++        ))
++        assertFalse(CloudflareTunnelProvider.isQuickTunnelRateLimited(
++            "quick tunnel provisioning failed with status 401",
++        ))
++        assertFalse(CloudflareTunnelProvider.isQuickTunnelRateLimited("connection refused"))
++        assertTrue(CloudflareTunnelProvider.QUICK_TUNNEL_RATE_LIMIT_MESSAGE.contains("HTTP 429"))
++    }
++
++    @Test
++    fun processProvisioning429ShowsActionableErrorAndCanRestart() = runBlocking {
++        val script = File.createTempFile("fake-cloudflared-429", ".sh")
++        val provider = CloudflareTunnelProvider(object : CloudflaredBinaryResolver {
++            override fun resolve(): String = script.absolutePath
++        })
++        try {
++            script.writeText("#!/bin/sh\nprintf '%s\\n' 'quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed' >&2\nexit 1\n")
++            assertTrue(script.setExecutable(true))
++            provider.start(8080, ServerConfig())
++            val limited = withTimeout(10_000L) { provider.status.first { it is TunnelStatus.Error } }
++            assertEquals(CloudflareTunnelProvider.QUICK_TUNNEL_RATE_LIMIT_MESSAGE, (limited as TunnelStatus.Error).message)
++            script.writeText("#!/bin/sh\nprintf '%s\\n' 'connection refused' >&2\nexit 7\n")
++            provider.start(8080, ServerConfig())
++            val other = withTimeout(10_000L) { provider.status.first { it is TunnelStatus.Error } }
++            assertEquals("cloudflared process exited unexpectedly (code 7)", (other as TunnelStatus.Error).message)
++        } finally {
++            provider.stop()
++            script.delete()
++        }
++    }
++}

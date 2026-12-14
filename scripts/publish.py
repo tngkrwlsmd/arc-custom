@@ -2,6 +2,7 @@
 import hashlib,json,os,re,shutil,subprocess,tempfile
 from pathlib import Path
 from sdk import install
+from live_policy import verify_live
 ROOT=Path(__file__).resolve().parents[1]
 EXPECTED="e503c0e6f78cab80a1e0e88a09cf54c2ff25903a7ebe94070bebc94dd9513b87"
 REPO="tngkrwlsmd/arc-custom"
@@ -26,8 +27,12 @@ def main():
         receipt=json.loads(path.read_text(encoding="utf8"))
         if any(receipt.get(k)!=data.get(k) for k in fields):
             raise ValueError("Test receipt provenance mismatch: "+scope)
-        if receipt.get("scope")!=scope or receipt.get("failures")!=0 or receipt.get("passed",0)<=0:
-            raise ValueError("Test receipt invalid: "+scope)
+        if receipt.get("scope")!=scope:
+            raise ValueError("Test receipt scope mismatch: "+scope)
+        if scope=="external":
+            return verify_live(receipt)
+        if receipt.get("failures")!=0 or receipt.get("passed",0)<=0:
+            raise ValueError("Required test receipt invalid")
         if scope=="required" and (receipt["skipped"]!=0 or receipt["tests"]!=receipt["passed"]):
             raise ValueError("Required tests incomplete")
         return {k:receipt[k] for k in ("scope","tests","passed","skipped","failures")}
@@ -76,6 +81,8 @@ def main():
     sha_file.write_text(f"{data['sha256']}  {final.name}\n")
     # Draft first: a failed upload never makes an incomplete release available.
     notes=f"Upstream {data.get('upstreamTag',tag)} ({data['sourceCommit']}). Korean resources and MuMu display patch. Signed with the existing KO certificate. Required JVM tests, APK identity and integrity checks passed. Live tunnel test policy and results are recorded in release.json. MuMu and physical-phone runtime tests are not performed by CI. Source and patch scripts: https://github.com/{REPO}/tree/{os.environ['GITHUB_SHA']} ."
+    if data["liveTests"].get("status")=="external_unavailable":
+        notes += "\n\nLive Cloudflare Quick Tunnel was NOT verified: external HTTP 429 provisioning limit. Required tests passed; no claim of successful external connectivity."
     run(["gh","release","create",tag,"--repo",REPO,"--draft","--target",os.environ["GITHUB_SHA"],"--title",f"ARC KO {tag}","--notes",notes],env=env)
     run(["gh","release","upload",tag,final,metadata,sha_file,"--repo",REPO],env=env)
     raw=run(["gh","release","view",tag,"--repo",REPO,"--json","assets,isDraft"],True,env)

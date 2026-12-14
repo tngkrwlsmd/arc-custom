@@ -66,11 +66,24 @@ jobs:
           test "$GITHUB_REPOSITORY" = tngkrwlsmd/arc-custom
           if [[ "$NETWORK_ONLY" == true ]]; then
             [[ "$PATCH_RELEASE" != true && "$RECOVER_DRAFT" != true ]]
-            tag=$(gh api repos/danielealbano/android-remote-control-mcp/releases/latest --jq .tag_name)
-            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            if [[ -n "$CUSTOM_RELEASE_TAG" ]]; then
+              tag="$CUSTOM_RELEASE_TAG"
+              [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+              meta="$RUNNER_TEMP/arc-network-target"
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern release.json --dir "$meta"
+              jq -e --arg tag "$tag" --arg commit "$GITHUB_SHA" '.tag == $tag and .customCommit == $commit' "$meta/release.json" >/dev/null
+              source_tag=$(jq -er '.upstreamTag' "$meta/release.json")
+              [[ "$source_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+              previous=$(jq -er '.versionCode - 1' "$meta/release.json")
+            else
+              tag=$(gh api repos/danielealbano/android-remote-control-mcp/releases/latest --jq .tag_name)
+              [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+              source_tag="$tag"
+              previous=20012680
+            fi
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
-            echo "source_tag=$tag" >> "$GITHUB_OUTPUT"
-            echo "previous=20012680" >> "$GITHUB_OUTPUT"
+            echo "source_tag=$source_tag" >> "$GITHUB_OUTPUT"
+            echo "previous=$previous" >> "$GITHUB_OUTPUT"
             echo "needed=false" >> "$GITHUB_OUTPUT"
             echo "network_only=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -160,6 +173,7 @@ jobs:
         run: |
           python3 scripts/test_version.py
           python3 scripts/test_ci_policy.py
+          python3 scripts/test_live_policy.py
       - name: Run required JVM regression tests
         env:
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
