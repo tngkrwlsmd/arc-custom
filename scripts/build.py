@@ -73,6 +73,9 @@ def main():
     update_install_notification_patch=ROOT/"patches/update-install-notification.patch"
     run(["git","apply","--check","--whitespace=error",update_install_notification_patch],src)
     run(["git","apply","--whitespace=error",update_install_notification_patch],src)
+    privacy_model_patch=ROOT/"patches/privacy-model-migration.patch"
+    run(["git","apply","--check","--whitespace=error",privacy_model_patch],src)
+    run(["git","apply","--whitespace=error",privacy_model_patch],src)
     sdk=Path(os.environ["ANDROID_HOME"])
     gradle=src/"app/build.gradle.kts"
     build=gradle.read_text(encoding="utf-8")
@@ -121,7 +124,7 @@ def main():
             "-Pkotlin.incremental=false","-PVERSION_NAME="+version,"-PVERSION_CODE="+str(code)]
     provenance={"tag":release_tag,"upstreamTag":source_tag,"sourceCommit":commit,"upstreamSha256":checksum[7:],
                 "customCommit":run(["git","rev-parse","HEAD"],ROOT,True).strip(),
-                "customPatchSha256":digest(patch),"ciPatchSha256":digest(ci_patch),"accessibilityPatchSha256":digest(accessibility_patch),"navigationPatchSha256":digest(navigation_patch),"hostNavigationPatchSha256":digest(host_navigation_patch),"portableRegressionPatchSha256":digest(portable_regression_patch),"updateNotificationPatchSha256":digest(update_install_notification_patch),
+                "customPatchSha256":digest(patch),"ciPatchSha256":digest(ci_patch),"accessibilityPatchSha256":digest(accessibility_patch),"navigationPatchSha256":digest(navigation_patch),"hostNavigationPatchSha256":digest(host_navigation_patch),"portableRegressionPatchSha256":digest(portable_regression_patch),"updateNotificationPatchSha256":digest(update_install_notification_patch),"privacyModelPatchSha256":digest(privacy_model_patch),
                 "versionCode":code,"versionName":version,"package":PACKAGE}
     if mode in ("test","external"):
         scope="required" if mode=="test" else "external"

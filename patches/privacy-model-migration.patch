@@ -1,0 +1,735 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index c9bcc06..d1e3ad0 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -448,6 +448,7 @@ dependencies {
+     // Privacy Mode (on-device PII detection). The detection core lives in :privacy (pure JVM,
+     // compileOnly onnxruntime); the Android AAR below supplies ai.onnxruntime.* at app runtime.
+     implementation(project(":privacy"))
++    implementation("ai.newmean:pii:1.7.3")
+     implementation(libs.onnxruntime.android)
+ 
+     // Unit Testing
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/di/AppModule.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/di/AppModule.kt
+index 6139af9..bae6883 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/di/AppModule.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/di/AppModule.kt
+@@ -28,8 +28,9 @@ import com.danielealbano.androidremotecontrolmcp.mcp.oauth.OAuthApprovalCoordina
+ import com.danielealbano.androidremotecontrolmcp.mcp.oauth.OAuthApprovalCoordinatorImpl
+ import com.danielealbano.androidremotecontrolmcp.privacy.PrivacyPipeline
+ import com.danielealbano.androidremotecontrolmcp.privacy.PrivacyPipelineImpl
++import com.danielealbano.androidremotecontrolmcp.privacy.model.PrivacyModelAssets
+ import com.danielealbano.androidremotecontrolmcp.privacy.model.PrivacyModelStore
+-import com.danielealbano.androidremotecontrolmcp.privacy.ner.OrtPiiModelRunner
++import com.danielealbano.androidremotecontrolmcp.privacy.ner.NewmeanPiiModelRunner
+ import com.danielealbano.androidremotecontrolmcp.privacy.ner.PiiModelInference
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityNodeCache
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityNodeCacheImpl
+@@ -158,7 +159,7 @@ object AppModule {
+     @Singleton
+     fun providePrivacyModelStore(
+         @ApplicationContext context: Context,
+-    ): PrivacyModelStore = PrivacyModelStore(context.filesDir)
++    ): PrivacyModelStore = PrivacyModelStore(context.filesDir, PrivacyModelAssets.NEWMEAN_LARGE)
+ }
+ 
+ @Module
+@@ -312,7 +313,7 @@ abstract class ServiceModule {
+ 
+     @Binds
+     @Singleton
+-    abstract fun bindPiiModelInference(impl: OrtPiiModelRunner): PiiModelInference
++    abstract fun bindPiiModelInference(impl: NewmeanPiiModelRunner): PiiModelInference
+ 
+     @Binds
+     @Singleton
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
+index f1b4e79..da86e95 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
+@@ -7,8 +7,11 @@ import com.danielealbano.androidremotecontrolmcp.privacy.model.DownloadState
+ import com.danielealbano.androidremotecontrolmcp.privacy.model.PrivacyModelDownloader
+ import com.danielealbano.androidremotecontrolmcp.privacy.model.PrivacyModelStore
+ import com.danielealbano.androidremotecontrolmcp.privacy.ner.NerSegment
+-import com.danielealbano.androidremotecontrolmcp.privacy.ner.OrtPiiModelRunner
++import com.danielealbano.androidremotecontrolmcp.privacy.ner.NewmeanPiiModelRunner
++import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineDispatcher
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.flow.MutableStateFlow
+@@ -33,7 +36,7 @@ class PrivacyModeManager
+         private val settingsRepository: SettingsRepository,
+         private val store: PrivacyModelStore,
+         private val downloader: PrivacyModelDownloader,
+-        private val runner: OrtPiiModelRunner,
++        private val runner: NewmeanPiiModelRunner,
+         @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+     ) {
+         private val mutableStatus = MutableStateFlow<PrivacyModeStatus>(PrivacyModeStatus.Disabled)
+@@ -70,9 +73,24 @@ class PrivacyModeManager
+ 
+         suspend fun isModelReady(): Boolean = withContext(ioDispatcher) { store.isReady() }
+ 
+-        suspend fun selfCheck(): PrivacyModeStatus =
++        private val readinessMutex = Mutex()
++
++        suspend fun selfCheck(): PrivacyModeStatus = readinessMutex.withLock { checkAndMigrate() }
++
++        private suspend fun checkAndMigrate(): PrivacyModeStatus =
+             withContext(ioDispatcher) {
+-                val config = currentConfig()
++                var config = currentConfig()
++                val migrating = config.enabled && config.modelRequired() && store.hasLegacyAssets()
++                if (migrating && !store.isReady()) {
++                    mutableStatus.value = PrivacyModeStatus.Unavailable("privacy model update in progress")
++                    val downloaded = downloader.download()
++                    if (downloaded.isFailure) {
++                        val failed = PrivacyModeStatus.Unavailable("privacy model update failed; previous model retained")
++                        mutableStatus.value = failed
++                        return@withContext failed
++                    }
++                    config = currentConfig()
++                }
+                 val status =
+                     when {
+                         !config.enabled -> PrivacyModeStatus.Disabled
+@@ -82,6 +100,16 @@ class PrivacyModeManager
+                         else -> PrivacyModeStatus.Unavailable("detection model failed to load")
+                     }
+                 mutableStatus.value = status
++                if (migrating && status is PrivacyModeStatus.Ready) {
++                    try {
++                        benchmark()
++                        store.removeLegacyAssetsAfterActivation()
++                    } catch (e: CancellationException) {
++                        throw e
++                    } catch (_: Exception) {
++                        // New model is usable; retain old assets for retry on next startup.
++                    }
++                }
+                 status
+             }
+ 
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt
+index d4bf0c5..2a200a5 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt
+@@ -8,7 +8,10 @@ import io.ktor.client.request.prepareGet
+ import io.ktor.client.statement.bodyAsChannel
+ import io.ktor.http.contentLength
+ import io.ktor.utils.io.readAvailable
++import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineDispatcher
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+@@ -54,10 +57,15 @@ class PrivacyModelDownloader
+         val state: StateFlow<DownloadState> = mutableState.asStateFlow()
+ 
+         // Overridable for tests (MockEngine + fake assets/hashes).
+-        internal var assets: List<ModelAsset> = PrivacyModelAssets.ALL
++        internal var assets: List<ModelAsset> = store.assets
+         internal var clientProvider: () -> HttpClient = { HttpClient(OkHttp) }
+ 
++        private val downloadMutex = Mutex()
++
+         suspend fun download(): Result<Unit> =
++            downloadMutex.withLock { downloadLocked() }
++
++        private suspend fun downloadLocked(): Result<Unit> =
+             withContext(ioDispatcher) {
+                 if (store.isReady()) {
+                     mutableState.value = DownloadState.Completed
+@@ -84,13 +92,15 @@ class PrivacyModelDownloader
+                     store.writeVerifiedMarker()
+                     mutableState.value = DownloadState.Completed
+                     Result.success(Unit)
++                } catch (e: CancellationException) {
++                    throw e
+                 } catch (
+                     @Suppress("TooGenericExceptionCaught") e: Exception,
+                 ) {
+                     mutableState.value = DownloadState.Failed(e.message ?: "download failed")
+                     Result.failure(e)
+                 } finally {
+-                    client.close()
++                    try { client.close() } finally { store.clearPartialFiles() }
+                 }
+             }
+ 
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ner/NewmeanPiiModelRunner.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ner/NewmeanPiiModelRunner.kt
+new file mode 100644
+index 0000000..a41244b
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ner/NewmeanPiiModelRunner.kt
+@@ -0,0 +1,127 @@
++package com.danielealbano.androidremotecontrolmcp.privacy.ner
++
++import ai.newmean.pii.PiiRedactor
++import ai.newmean.pii.PiiSize
++import ai.newmean.pii.PiiVariant
++import com.danielealbano.androidremotecontrolmcp.di.DefaultDispatcher
++import com.danielealbano.androidremotecontrolmcp.privacy.PiiCategory
++import com.danielealbano.androidremotecontrolmcp.privacy.PiiDetection
++import com.danielealbano.androidremotecontrolmcp.privacy.model.PrivacyModelStore
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.CoroutineDispatcher
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
++import kotlinx.coroutines.withContext
++import javax.inject.Inject
++import javax.inject.Singleton
++
++/** Local, revision-pinned multilingual model. No text is sent to the model distributor. */
++@Singleton
++class NewmeanPiiModelRunner
++    @Inject
++    constructor(
++        private val store: PrivacyModelStore,
++        @DefaultDispatcher private val dispatcher: CoroutineDispatcher,
++    ) : PiiModelInference {
++        private val mutex = Mutex()
++        private var redactor: PiiRedactor? = null
++
++        override suspend fun infer(segments: List<NerSegment>): List<NerResult> =
++            withContext(dispatcher) {
++                mutex.withLock {
++                    try {
++                        if (segments.isEmpty()) return@withLock emptyList()
++                        val model = getModel()
++                        segments.chunked(BATCH_SIZE).flatMap { batch ->
++                            val text = StringBuilder()
++                            val ranges = batch.map { segment ->
++                                if (segment.context.length + segment.text.length > MAX_SEGMENT_CHARS) {
++                                    throw PrivacyModelException("Privacy field exceeds the safe analysis limit")
++                                }
++                                if (segment.context.isNotBlank()) text.append(segment.context).append('\n')
++                                val start = text.length
++                                text.append(segment.text)
++                                val end = text.length
++                                text.append("\n\n")
++                                start until end
++                            }
++                            val spans = model.detect(text.toString())
++                            batch.zip(ranges).map { (segment, range) ->
++                                val detections = spans.mapNotNull { span ->
++                                    val category = categoryFor(span.label) ?: return@mapNotNull null
++                                    val start = maxOf(span.start, range.first)
++                                    val end = minOf(span.end, range.last + 1)
++                                    if (start >= end) null
++                                    else PiiDetection(category, start - range.first, end - range.first, PiiDetection.Source.MODEL)
++                                }
++                                NerResult(segment.key, detections)
++                            }
++                        }
++                    } catch (e: CancellationException) {
++                        throw e
++                    } catch (e: PrivacyModelException) {
++                        throw e
++                    } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
++                        throw PrivacyModelException("Local privacy model failed", e)
++                    }
++                }
++            }
++
++        suspend fun warmUp(): Result<Unit> =
++            try {
++                val value = "fixture@example.org"
++                val check = infer(listOf(NerSegment("self-check", "Email", value))).single()
++                if (check.detections.none { it.category == PiiCategory.EMAILS && it.start == 0 && it.end == value.length }) {
++                    throw PrivacyModelException("Local privacy model positive self-check failed")
++                }
++                Result.success(Unit)
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: PrivacyModelException) {
++                Result.failure(e)
++            }
++
++        fun close() {
++            runBlocking {
++                mutex.withLock {
++                    redactor?.close()
++                    redactor = null
++                }
++            }
++        }
++
++        private fun getModel(): PiiRedactor {
++            redactor?.let { return it }
++            if (!store.isReady()) throw PrivacyModelException("Privacy model files are not available")
++            return PiiRedactor.createBlocking(
++                model = store.modelFile(),
++                tokenizer = store.tokenizerFile(),
++                size = PiiSize.LARGE,
++                variant = PiiVariant.Q4,
++                labels = MODEL_LABELS,
++                regex = false,
++                wholeWords = false,
++                strictShortNames = false,
++            ).also { redactor = it }
++        }
++
++        companion object {
++            private const val BATCH_SIZE = 16
++            private const val MAX_SEGMENT_CHARS = 8_192
++            private val categories =
++                mapOf(
++                    "PERSON" to PiiCategory.NAMES,
++                    "PERSON_L2" to PiiCategory.NAMES,
++                    "EMAIL" to PiiCategory.EMAILS,
++                    "PHONE" to PiiCategory.PHONE_NUMBERS,
++                    "ADDRESS" to PiiCategory.ADDRESSES,
++                    "ID_NUMBER" to PiiCategory.NATIONAL_IDS,
++                    "FINANCIAL" to PiiCategory.CARDS_AND_IBAN,
++                    "SECRET" to PiiCategory.CREDENTIALS,
++                )
++            private val MODEL_LABELS = categories.keys.toList()
++
++            internal fun categoryFor(label: String): PiiCategory? = categories[label]
++        }
++    }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt
+index a144e8f..0e3212d 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt
+@@ -5,7 +5,7 @@ import com.danielealbano.androidremotecontrolmcp.data.model.ServerConfig
+ import com.danielealbano.androidremotecontrolmcp.data.repository.SettingsRepository
+ import com.danielealbano.androidremotecontrolmcp.privacy.model.PrivacyModelDownloader
+ import com.danielealbano.androidremotecontrolmcp.privacy.model.PrivacyModelStore
+-import com.danielealbano.androidremotecontrolmcp.privacy.ner.OrtPiiModelRunner
++import com.danielealbano.androidremotecontrolmcp.privacy.ner.NewmeanPiiModelRunner
+ import io.mockk.coEvery
+ import io.mockk.coVerify
+ import io.mockk.every
+@@ -28,11 +28,12 @@ class PrivacyModeManagerTest {
+     private val settingsRepository = mockk<SettingsRepository>(relaxed = true)
+     private val store = mockk<PrivacyModelStore>()
+     private val downloader = mockk<PrivacyModelDownloader>()
+-    private val runner = mockk<OrtPiiModelRunner>(relaxed = true)
++    private val runner = mockk<NewmeanPiiModelRunner>(relaxed = true)
+     private lateinit var manager: PrivacyModeManager
+ 
+     @BeforeEach
+     fun setUp() {
++        every { store.hasLegacyAssets() } returns false
+         manager = PrivacyModeManager(settingsRepository, store, downloader, runner, UnconfinedTestDispatcher())
+     }
+ 
+@@ -208,4 +209,44 @@ class PrivacyModeManagerTest {
+ 
+             assertFalse(manager.enableInProgress.value)
+         }
++    @Test
++    fun `existing enabled installation automatically downloads and removes legacy after warmup`() =
++        runTest {
++            withConfig(PrivacyModeConfig(enabled = true))
++            every { store.hasLegacyAssets() } returns true
++            every { store.isReady() } returns false andThen true
++            coEvery { downloader.download() } returns Result.success(Unit)
++            coEvery { runner.warmUp() } returns Result.success(Unit)
++            coEvery { runner.infer(any()) } returns emptyList()
++            every { store.removeLegacyAssetsAfterActivation() } returns true
++            assertEquals(PrivacyModeStatus.Ready, manager.selfCheck())
++            coVerify(exactly = 1) { downloader.download() }
++            coVerify(exactly = 1) { runner.warmUp() }
++            coVerify(exactly = 1) { settingsRepository.updatePrivacyBenchmarkEstimateSeconds(any()) }
++            coVerify(exactly = 1) { store.removeLegacyAssetsAfterActivation() }
++        }
++
++    @Test
++    fun `migration download failure retains legacy and fails closed`() =
++        runTest {
++            withConfig(PrivacyModeConfig(enabled = true))
++            every { store.hasLegacyAssets() } returns true
++            every { store.isReady() } returns false
++            coEvery { downloader.download() } returns Result.failure(IOException("offline"))
++            assertTrue(manager.selfCheck() is PrivacyModeStatus.Unavailable)
++            coVerify(exactly = 0) { store.removeLegacyAssetsAfterActivation() }
++            coVerify(exactly = 0) { runner.warmUp() }
++        }
++
++    @Test
++    fun `migration inference failure retains legacy`() =
++        runTest {
++            withConfig(PrivacyModeConfig(enabled = true))
++            every { store.hasLegacyAssets() } returns true
++            every { store.isReady() } returns true
++            coEvery { runner.warmUp() } returns Result.failure(IllegalStateException("bad model"))
++            assertTrue(manager.selfCheck() is PrivacyModeStatus.Unavailable)
++            coVerify(exactly = 0) { store.removeLegacyAssetsAfterActivation() }
++        }
++
+ }
+diff --git a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/DeterministicEngine.kt b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/DeterministicEngine.kt
+index b5e6e6a..6bc845e 100644
+--- a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/DeterministicEngine.kt
++++ b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/DeterministicEngine.kt
+@@ -5,6 +5,7 @@ import com.danielealbano.androidremotecontrolmcp.privacy.detectors.CredentialDet
+ import com.danielealbano.androidremotecontrolmcp.privacy.detectors.DeterministicDetector
+ import com.danielealbano.androidremotecontrolmcp.privacy.detectors.EmailDetector
+ import com.danielealbano.androidremotecontrolmcp.privacy.detectors.IbanDetector
++import com.danielealbano.androidremotecontrolmcp.privacy.detectors.KoreanPiiDetector
+ import com.danielealbano.androidremotecontrolmcp.privacy.detectors.NationalIdDetector
+ import com.danielealbano.androidremotecontrolmcp.privacy.detectors.PhoneDetector
+ import javax.inject.Inject
+@@ -30,6 +31,7 @@ class DeterministicEngine
+                 emailDetector,
+                 phoneDetector,
+                 nationalIdDetector,
++                KoreanPiiDetector,
+             )
+ 
+         fun detect(
+diff --git a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/detectors/ContextKeywords.kt b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/detectors/ContextKeywords.kt
+index 3752b2f..e3e5899 100644
+--- a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/detectors/ContextKeywords.kt
++++ b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/detectors/ContextKeywords.kt
+@@ -29,6 +29,18 @@ object ContextKeywords {
+             "mot de passe",
+             "senha",
+             "wachtwoord",
++            "비밀번호",
++            "비밀 번호",
++            "암호",
++            "인증번호",
++            "인증 번호",
++            "인증 코드",
++            "일회용 비밀번호",
++            "보안 코드",
++            "액세스 토큰",
++            "갱신 토큰",
++            "api 키",
++            "카드 보안 코드",
+         )
+ 
+     val CARD_POSITIVE =
+@@ -45,6 +57,12 @@ object ContextKeywords {
+             "tarjeta",
+             "carta",
+             "karte",
++            "카드번호",
++            "카드 번호",
++            "신용카드",
++            "체크카드",
++            "계좌번호",
++            "계좌 번호",
+         )
+ 
+     val CARD_NEGATIVE =
+@@ -71,6 +89,15 @@ object ContextKeywords {
+             "bsn",
+             "cpf",
+             "insurance number",
++            "주민등록번호",
++            "주민번호",
++            "외국인등록번호",
++            "외국인 등록 번호",
++            "여권번호",
++            "여권 번호",
++            "운전면허번호",
++            "운전면허 번호",
++            "신분증 번호",
+         )
+ 
+     fun matches(
+diff --git a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/detectors/KoreanPiiDetector.kt b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/detectors/KoreanPiiDetector.kt
+new file mode 100644
+index 0000000..5986190
+--- /dev/null
++++ b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/detectors/KoreanPiiDetector.kt
+@@ -0,0 +1,54 @@
++package com.danielealbano.androidremotecontrolmcp.privacy.detectors
++
++import com.danielealbano.androidremotecontrolmcp.privacy.DetectionContext
++import com.danielealbano.androidremotecontrolmcp.privacy.PiiCategory
++import com.danielealbano.androidremotecontrolmcp.privacy.PiiDetection
++
++/** Locale-independent Korean identifiers and explicitly labelled private fields. */
++object KoreanPiiDetector : DeterministicDetector {
++    private val resident = Regex("""(?<![0-9])[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[- ]?[0-9][0-9]{6}(?![0-9])""")
++    private val phone = Regex("""(?<![0-9])(?:\+82[ .-]?|0)(?:1[016789]|2|[3-6][1-5]|70|50[2-8])[ .-]?[0-9]{3,4}[ .-]?[0-9]{4}(?![0-9])""")
++    private val account = Regex("""(?:입금\s*계좌|은행\s*계좌|계좌\s*번호|계좌)\s*[:：]?\s*([0-9](?:[0-9 -]{6,24})[0-9])(?![0-9])""")
++    private val document = Regex("""(?:운전\s*면허\s*번호|여권\s*번호|신분증\s*(?:번호|ID))\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9-]{5,19})(?![A-Za-z0-9])""")
++    private val otp = Regex("""(?:문자\s*)?(?:인증\s*번호|인증\s*코드|일회용\s*코드|보안\s*코드|OTP)\s*[:：]?\s*([0-9]{4,8})(?![0-9])""", RegexOption.IGNORE_CASE)
++    private val secret = Regex("""(?:비밀번호|비밀\s*번호|암호|API\s*키|액세스\s*토큰|갱신\s*토큰)\s*[:：]?\s*([A-Za-z0-9_!@#$%^&*+=.~-]{4,128})(?![A-Za-z0-9_])""", RegexOption.IGNORE_CASE)
++    private val name = Regex("""(?:이름|성명|담당자|신청인|예약자|보호자|수신자|발신자)\s*[:：]\s*([가-힣]{2,5})(?![가-힣])""")
++    private val address = Regex("""(?:서울(?:특별시)?|부산(?:광역시)?|대구(?:광역시)?|인천(?:광역시)?|광주(?:광역시)?|대전(?:광역시)?|울산(?:광역시)?|세종(?:특별자치시)?|경기도|강원(?:특별자치도|도)|충청[남북]도|전라[남북]도|전북특별자치도|경상[남북]도|제주(?:특별자치도|도))\s+(?:[가-힣0-9]+(?:시|군|구|읍|면)\s+){1,4}[가-힣0-9]+(?:로|길|동|리)(?:\s*[0-9]+번길)?\s+[0-9]+(?:-[0-9]+)?(?:번지)?(?:,?\s+[0-9]+(?:동|호|층)){0,2}""")
++    private val accountValue = Regex("""[0-9](?:[0-9 -]{6,24})[0-9]""")
++    private val nameValue = Regex("""[가-힣]{2,5}""")
++    private val otpValue = Regex("""[0-9]{4,8}""")
++    private val nonName = setOf("입력", "확인", "사용자", "미입력", "미등록", "없음", "이름", "성명", "선택")
++
++    override fun detect(text: String, context: DetectionContext): List<PiiDetection> = buildList {
++        fun addRange(category: PiiCategory, range: IntRange) {
++            add(PiiDetection(category, range.first, range.last + 1, PiiDetection.Source.DETERMINISTIC))
++        }
++        fun all(regex: Regex, category: PiiCategory, group: Int = 0, valid: (String) -> Boolean = { true }) {
++            regex.findAll(text).forEach { match ->
++                match.groups[group]?.let { if (valid(it.value)) addRange(category, it.range) }
++            }
++        }
++        all(resident, PiiCategory.NATIONAL_IDS)
++        all(phone, PiiCategory.PHONE_NUMBERS)
++        all(account, PiiCategory.CARDS_AND_IBAN, 1) { it.count(Char::isDigit) in 8..16 }
++        all(document, PiiCategory.NATIONAL_IDS, 1) { it.count(Char::isDigit) >= 3 }
++        all(otp, PiiCategory.CREDENTIALS, 1)
++        all(secret, PiiCategory.CREDENTIALS, 1)
++        all(name, PiiCategory.NAMES, 1) { it !in nonName }
++        all(address, PiiCategory.ADDRESSES)
++        val cue = context.contextText()
++        val value = text.trim()
++        val start = text.indexOf(value)
++        if (value.isEmpty()) return@buildList
++        val range = start until start + value.length
++        if (Regex("계좌\\s*(?:번호)?").containsMatchIn(cue) &&
++            accountValue.matches(value) && value.count(Char::isDigit) in 8..16
++        ) addRange(PiiCategory.CARDS_AND_IBAN, range)
++        if (Regex("(?:인증|보안)\\s*(?:번호|코드)|otp").containsMatchIn(cue) && otpValue.matches(value)) {
++            addRange(PiiCategory.CREDENTIALS, range)
++        }
++        if (context.isEditable && Regex("이름|성명|신청인|예약자|보호자").containsMatchIn(cue) &&
++            nameValue.matches(value) && value !in nonName
++        ) addRange(PiiCategory.NAMES, range)
++    }
++}
+diff --git a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelAssets.kt b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelAssets.kt
+index 9abb65f..7ebe7e0 100644
+--- a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelAssets.kt
++++ b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelAssets.kt
+@@ -36,4 +36,35 @@ object PrivacyModelAssets {
+         )
+ 
+     val ALL = listOf(MODEL, TOKENIZER)
++
++    data class Profile(
++        val directory: String,
++        val model: ModelAsset,
++        val tokenizer: ModelAsset,
++    ) {
++        val assets: List<ModelAsset> get() = listOf(model, tokenizer)
++    }
++
++    val LEGACY = Profile(MODELS_DIR, MODEL, TOKENIZER)
++
++    // Same Q4 weights used by the independent synthetic comparison. The SDK's compact
++    // Unigram tokenizer is separately pinned by the publisher, and verified again on load.
++    private const val NEWMEAN_BASE =
++        "https://huggingface.co/newmean-ai/pii-large/resolve/1434be9ffb6f789468acdfedde9faedaae6f297e"
++    val NEWMEAN_LARGE =
++        Profile(
++            "privacy_model_newmean_large_v1_1_q4",
++            ModelAsset(
++                "model_q4.onnx",
++                "$NEWMEAN_BASE/onnx/model_q4.onnx",
++                "1f5b371014423eb0c347d1eea68b5112483784b59f65ad91a9951648266e9ea1",
++                20_693_010L,
++            ),
++            ModelAsset(
++                "tokenizer.web.json",
++                "$NEWMEAN_BASE/tokenizer.web.json",
++                "11838f41d00124e43170c8f4e6d025ac5ea301ffee40bc0508b1a412c4fbf11d",
++                810_589L,
++            ),
++        )
+ }
+diff --git a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStore.kt b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStore.kt
+index a9ee866..5464507 100644
+--- a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStore.kt
++++ b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStore.kt
+@@ -2,6 +2,8 @@ package com.danielealbano.androidremotecontrolmcp.privacy.model
+ 
+ import com.danielealbano.androidremotecontrolmcp.privacy.model.PrivacyModelAssets.ModelAsset
+ import java.io.File
++import java.nio.file.Files
++import java.nio.file.LinkOption
+ 
+ /**
+  * On-disk store for the downloaded Privacy Mode model assets. Readiness is reported from a small
+@@ -12,14 +14,17 @@ import java.io.File
+  */
+ class PrivacyModelStore(
+     private val baseDir: File,
++    private val profile: PrivacyModelAssets.Profile = PrivacyModelAssets.LEGACY,
+ ) {
+-    private fun dir(): File = File(baseDir, PrivacyModelAssets.MODELS_DIR).apply { mkdirs() }
++    private fun dir(): File = File(baseDir, profile.directory).apply { mkdirs() }
+ 
+     fun fileFor(asset: ModelAsset): File = File(dir(), asset.fileName)
+ 
+-    fun modelFile(): File = fileFor(PrivacyModelAssets.MODEL)
++    fun modelFile(): File = fileFor(profile.model)
+ 
+-    fun tokenizerFile(): File = fileFor(PrivacyModelAssets.TOKENIZER)
++    fun tokenizerFile(): File = fileFor(profile.tokenizer)
++
++    val assets: List<ModelAsset> get() = profile.assets
+ 
+     private fun markerFile(): File = File(dir(), MARKER_NAME)
+ 
+@@ -27,18 +32,63 @@ class PrivacyModelStore(
+         val recorded =
+             markerFile().takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
+                 ?: return false
+-        return PrivacyModelAssets.ALL.all { asset ->
++        return assets.all { asset ->
+             val file = fileFor(asset)
+             file.exists() && file.length() == asset.sizeBytes && recorded.contains(asset.sha256)
+         }
+     }
+ 
+     fun writeVerifiedMarker() {
+-        markerFile().writeText(PrivacyModelAssets.ALL.joinToString("\n") { it.sha256 })
++        markerFile().writeText(assets.joinToString("\n") { it.sha256 })
+     }
+ 
+     fun clearPartialFiles() {
+-        dir().listFiles { _, name -> name.endsWith(PART_SUFFIX) }?.forEach { it.delete() }
++        assets.forEach { asset ->
++            val part = File(dir(), asset.fileName + PART_SUFFIX)
++            if (Files.isRegularFile(part.toPath(), LinkOption.NOFOLLOW_LINKS)) part.delete()
++        }
++    }
++
++    private fun legacyDirectory(): File? {
++        if (profile != PrivacyModelAssets.NEWMEAN_LARGE) return null
++        val old = File(baseDir, PrivacyModelAssets.LEGACY.directory)
++        return old.takeIf {
++            Files.isDirectory(it.toPath(), LinkOption.NOFOLLOW_LINKS) &&
++                it.canonicalFile.parentFile == baseDir.canonicalFile
++        }
++    }
++
++    fun hasLegacyAssets(): Boolean {
++        val old = legacyDirectory() ?: return false
++        return PrivacyModelAssets.LEGACY.assets.any {
++            Files.isRegularFile(File(old, it.fileName).toPath(), LinkOption.NOFOLLOW_LINKS)
++        }
++    }
++
++    /** Invoke only after verified load and positive inference succeed. Never recursively delete. */
++    fun removeLegacyAssetsAfterActivation(): Boolean {
++        if (profile != PrivacyModelAssets.NEWMEAN_LARGE || !isReady()) return false
++        val old = legacyDirectory() ?: return !File(baseDir, PrivacyModelAssets.LEGACY.directory).exists()
++        val names = PrivacyModelAssets.LEGACY.assets.flatMap { listOf(it.fileName, it.fileName + PART_SUFFIX) }
++        var success = true
++        for (name in names) {
++            val target = File(old, name).toPath()
++            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
++                if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) ||
++                    !runCatching { Files.deleteIfExists(target); true }.getOrDefault(false)
++                ) success = false
++            }
++        }
++        if (success) {
++            val marker = File(old, MARKER_NAME).toPath()
++            if (Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) {
++                success = runCatching { Files.deleteIfExists(marker); true }.getOrDefault(false)
++            } else if (Files.exists(marker, LinkOption.NOFOLLOW_LINKS)) {
++                success = false
++            }
++        }
++        if (old.list()?.isEmpty() == true) old.delete()
++        return success
+     }
+ 
+     companion object {
+diff --git a/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/detectors/KoreanPiiDetectorTest.kt b/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/detectors/KoreanPiiDetectorTest.kt
+new file mode 100644
+index 0000000..fa7cbc2
+--- /dev/null
++++ b/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/detectors/KoreanPiiDetectorTest.kt
+@@ -0,0 +1,55 @@
++package com.danielealbano.androidremotecontrolmcp.privacy.detectors
++
++import com.danielealbano.androidremotecontrolmcp.privacy.DetectionContext
++import com.danielealbano.androidremotecontrolmcp.privacy.PiiCategory
++import org.junit.jupiter.api.Assertions.assertTrue
++import org.junit.jupiter.api.Test
++
++class KoreanPiiDetectorTest {
++    @Test
++    fun labelledAndUnlabelledSyntheticValues() {
++        val examples = listOf(
++            Triple("주민등록번호: 990101-1000000", "990101-1000000", PiiCategory.NATIONAL_IDS),
++            Triple("외국인등록번호 9901015000000", "9901015000000", PiiCategory.NATIONAL_IDS),
++            Triple("전화 010-0000-1234", "010-0000-1234", PiiCategory.PHONE_NUMBERS),
++            Triple("연락 +82 10 0000 8765", "+82 10 0000 8765", PiiCategory.PHONE_NUMBERS),
++            Triple("계좌번호: 000-000-000000", "000-000-000000", PiiCategory.CARDS_AND_IBAN),
++            Triple("운전면허번호 00-00-000000-00", "00-00-000000-00", PiiCategory.NATIONAL_IDS),
++            Triple("신분증 ID EXAMPLE123456", "EXAMPLE123456", PiiCategory.NATIONAL_IDS),
++            Triple("인증번호: 840217", "840217", PiiCategory.CREDENTIALS),
++            Triple("액세스 토큰 fixture_token_not_real_123456", "fixture_token_not_real_123456", PiiCategory.CREDENTIALS),
++            Triple("이름: 구하늘", "구하늘", PiiCategory.NAMES),
++            Triple("주소 서울특별시 가상구 예시로 123, 101동 202호", "서울특별시 가상구 예시로 123, 101동 202호", PiiCategory.ADDRESSES),
++        )
++        examples.forEach { (text, expected, category) ->
++            assertTrue(KoreanPiiDetector.detect(text, DetectionContext.EMPTY).any {
++                it.category == category && text.substring(it.start, it.end) == expected
++            }, "Missing category: $category")
++        }
++    }
++
++    @Test
++    fun ordinaryTextIsNotDetected() {
++        listOf(
++            "프로젝트 버전 1.13.0.18",
++            "빌드 번호 20012690",
++            "2026-12-14 21:40:52",
++            "서울시 관광 안내",
++            "계좌번호를 입력하세요",
++            "이름: 입력",
++            "파일 크기 194347114 bytes",
++        ).forEach {
++            assertTrue(KoreanPiiDetector.detect(it, DetectionContext.EMPTY).isEmpty(), it)
++        }
++    }
++
++    @Test
++    fun separateUiLabelContext() {
++        assertTrue(KoreanPiiDetector.detect(" 840217 ", DetectionContext(labelText = "인증번호")).any {
++            it.category == PiiCategory.CREDENTIALS && it.start == 1 && it.end == 7
++        })
++        assertTrue(KoreanPiiDetector.detect("000-000-000000", DetectionContext(labelText = "계좌번호")).any {
++            it.category == PiiCategory.CARDS_AND_IBAN
++        })
++    }
++}
+diff --git a/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStoreTest.kt b/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStoreTest.kt
+index d2e733d..ea624d9 100644
+--- a/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStoreTest.kt
++++ b/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStoreTest.kt
+@@ -69,4 +69,27 @@ class PrivacyModelStoreTest {
+         assertFalse(part.exists())
+         assertTrue(real.exists())
+     }
++    @Test
++    fun `migration preserves old files until new profile ready and preserves unknown files`() {
++        seedBothFilesAtExpectedSizes()
++        store.writeVerifiedMarker()
++        val old = store.modelFile().parentFile!!
++        val unrelated = File(old, "preserve-me.txt").apply { writeText("fixture") }
++        val part = File(old, "model_int8.onnx.part").apply { writeText("partial") }
++        val next = PrivacyModelStore(tempDir, PrivacyModelAssets.NEWMEAN_LARGE)
++        assertTrue(next.hasLegacyAssets())
++        assertFalse(next.removeLegacyAssetsAfterActivation())
++        assertTrue(store.modelFile().exists())
++        sparse(next.modelFile(), PrivacyModelAssets.NEWMEAN_LARGE.model.sizeBytes)
++        sparse(next.tokenizerFile(), PrivacyModelAssets.NEWMEAN_LARGE.tokenizer.sizeBytes)
++        next.writeVerifiedMarker()
++        assertTrue(next.removeLegacyAssetsAfterActivation())
++        assertFalse(store.modelFile().exists())
++        assertFalse(store.tokenizerFile().exists())
++        assertFalse(part.exists())
++        assertTrue(unrelated.exists())
++        assertTrue(next.isReady())
++        assertTrue(next.removeLegacyAssetsAfterActivation())
++    }
++
+ }

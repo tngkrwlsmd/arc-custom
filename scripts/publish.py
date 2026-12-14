@@ -21,7 +21,7 @@ def main():
     patches={"customPatchSha256":"reverse-integration.patch", "ciPatchSha256":"ci-tests.patch",
              "accessibilityPatchSha256":"accessibility-control.patch", "navigationPatchSha256":"navigation-verification.patch",
              "hostNavigationPatchSha256":"host-navigation-sync.patch", "portableRegressionPatchSha256":"portable-regression.patch",
-             "updateNotificationPatchSha256":"update-install-notification.patch"}
+             "updateNotificationPatchSha256":"update-install-notification.patch","privacyModelPatchSha256":"privacy-model-migration.patch"}
     for field, name in patches.items():
         if data.get(field)!=sha(ROOT/"patches"/name):
             raise ValueError("Patch checksum mismatch: "+name)
