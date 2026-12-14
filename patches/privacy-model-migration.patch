@@ -43,6 +43,85 @@ index 6139af9..bae6883 100644
  
      @Binds
      @Singleton
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
+index 4bdcc82..2abcefc 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
+@@ -160,6 +160,8 @@ class LoggedToolRegistrar internal constructor(
+         controlSession: ControlSession? = null,
+     ) : this(server, serverLog, toolCallIndicator, inFlightToolCalls, controlSession, { currentRequestHandlerExtra()?.requestId })
+ 
++    internal var privacyEnabled: suspend () -> Boolean = { false }
++
+     private val directHandlers = mutableMapOf<String, suspend (CallToolRequest) -> CallToolResult>()
+ 
+     internal fun hasDirectHandler(name: String): Boolean {
+@@ -188,7 +190,20 @@ class LoggedToolRegistrar internal constructor(
+         handler: suspend (CallToolRequest) -> CallToolResult,
+     ) {
+         val guarded: suspend (CallToolRequest) -> CallToolResult = { request ->
+-            if (controlSession == null) handler(request) else controlSession.run { handler(request) }
++            suspend fun guardedCall(): CallToolResult {
++                val enabled = privacyEnabled()
++                if (enabled && ProtectedContentPolicy.blocks(toolName)) {
++                    return CallToolResult(content = listOf(TextContent("Privacy mode blocks direct access to files, camera and external sharing.")), isError = true)
++                }
++                val answer = handler(request)
++                if (enabled || privacyEnabled()) {
++                    if (answer.content.any { it !is TextContent }) {
++                        return CallToolResult(content = listOf(TextContent("Privacy mode blocks image, audio and other non-text content.")), isError = true)
++                    }
++                }
++                return answer
++            }
++            if (controlSession == null) guardedCall() else controlSession.run { guardedCall() }
+         }
+         val cancellable = cancellableToolHandler(inFlightToolCalls, currentRequestId, guarded)
+         if (server == null) {
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicy.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicy.kt
+new file mode 100644
+index 0000000..08a9a9c
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicy.kt
+@@ -0,0 +1,25 @@
++package com.danielealbano.androidremotecontrolmcp.mcp.tools
++
++/** Raw files and binary content cannot be safely anonymized by a text-only model. */
++internal object ProtectedContentPolicy {
++    private val blocked =
++        setOf(
++            "list_storage_locations",
++            "list_files",
++            "read_file",
++            "write_file",
++            "append_file",
++            "file_replace",
++            "download_from_url",
++            "delete_file",
++            "get_shared_content",
++            "share_file_via_web",
++            "take_camera_photo",
++            "save_camera_photo",
++            "save_camera_video",
++            "send_intent",
++            "open_uri",
++        )
++
++    fun blocks(tool: String): Boolean = tool in blocked
++}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt
+index 61fae51..f397633 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt
+@@ -73,7 +73,7 @@ class GetScreenStateHandler
+         @Volatile private var includeScreenshotEnabled: Boolean = true
+ 
+         suspend fun execute(arguments: JsonObject?): CallToolResult {
+-            val includeScreenshot = parseIncludeScreenshot(arguments)
++            val includeScreenshot = parseIncludeScreenshot(arguments) && !privacyToolGate.isEnabled()
+             // Validated with a cursor too, although the cursor's page keeps the options of its fresh capture
+             val annotate = parseAnnotate(arguments)
+             val formatOptions = parseFormatOptions(arguments)
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
 index f1b4e79..da86e95 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
@@ -113,6 +192,45 @@ index f1b4e79..da86e95 100644
                  status
              }
  
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyPipeline.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyPipeline.kt
+index fadcd67..95c64b9 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyPipeline.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyPipeline.kt
+@@ -9,6 +9,8 @@ import com.danielealbano.androidremotecontrolmcp.services.accessibility.MultiWin
+  * (identity) when Privacy Mode is disabled.
+  */
+ interface PrivacyPipeline {
++    suspend fun isEnabled(): Boolean
++
+     suspend fun processText(
+         text: String,
+         context: DetectionContext,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyPipelineImpl.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyPipelineImpl.kt
+index 01e54de..1671bd4 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyPipelineImpl.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyPipelineImpl.kt
+@@ -20,6 +20,8 @@ class PrivacyPipelineImpl
+         private val manager: PrivacyModeManager,
+         private val engine: RedactionEngine,
+     ) : PrivacyPipeline {
++        override suspend fun isEnabled(): Boolean = manager.currentConfig().enabled
++
+         override suspend fun processText(
+             text: String,
+             context: DetectionContext,
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyToolGate.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyToolGate.kt
+index b9c944e..c694576 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyToolGate.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyToolGate.kt
+@@ -19,6 +19,8 @@ class PrivacyToolGate
+         private val pipeline: PrivacyPipeline,
+         private val contextExtractor: ContextExtractor,
+     ) {
++        suspend fun isEnabled(): Boolean = pipeline.isEnabled()
++
+         suspend fun text(
+             text: String?,
+             fieldName: String,
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt
 index d4bf0c5..2a200a5 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelDownloader.kt
@@ -295,6 +413,68 @@ index 0000000..a41244b
 +            internal fun categoryFor(label: String): PiiCategory? = categories[label]
 +        }
 +    }
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpToolRegistration.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpToolRegistration.kt
+index ed4e697..e8353b1 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpToolRegistration.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpToolRegistration.kt
+@@ -58,6 +58,7 @@ class McpToolRegistration
+                     inFlightToolCalls,
+                     controlSession,
+                 )
++            registrar.privacyEnabled = { privacy.privacyToolGate.isEnabled() }
+             registerAccessibilityToolBundle(registrar, toolNamePrefix, perms)
+             val d = device
+             registerFileTools(registrar, d.storageLocationProvider, d.fileOperationProvider, toolNamePrefix, perms)
+diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
+index 776cc2c..c8d15be 100644
+--- a/app/src/main/res/values-ko/strings.xml
++++ b/app/src/main/res/values-ko/strings.xml
+@@ -126,7 +126,7 @@
+     <string name="about_link_tunnel_server_repository">터널 서버 저장소</string>
+     <string name="about_attributions_section">출처 및 저작권</string>
+     <string name="about_attribution_dbip">IP 기반 위치 데이터: DB-IP(db-ip.com), CC BY 4.0 라이선스.</string>
+-    <string name="about_attribution_privacy_model">개인정보 보호 모드의 개인정보 탐지 모델: Ai4Privacy(MIT 라이선스), Llama 기반.</string>
++    <string name="about_attribution_privacy_model">개인정보 보호 모드의 탐지 모델: Newmean PII Large(Apache 2.0 라이선스).</string>
+     <string name="about_attribution_android_robot">Android 로봇은 Google이 제작하고 공유한 저작물을 복제하거나 수정한 것으로, Creative Commons 3.0 저작자 표시 라이선스의 조건에 따라 사용됩니다.</string>
+     <string name="about_footer">저작권 2026–2027 Daniele Salvatore Albano. GPLv3 이상 라이선스에 따라 보증 없이 제공됩니다.</string>
+     <string name="copied_to_clipboard">클립보드에 복사했습니다.</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index f404f78..8e4e060 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -145,7 +145,7 @@
+     <string name="about_link_tunnel_server_repository">Tunnel Server Repository</string>
+     <string name="about_attributions_section">Attributions</string>
+     <string name="about_attribution_dbip">IP geolocation data by DB-IP (db-ip.com), licensed under CC BY 4.0.</string>
+-    <string name="about_attribution_privacy_model">Privacy Mode PII detection model by Ai4Privacy (MIT license). Built with Llama.</string>
++    <string name="about_attribution_privacy_model">Privacy Mode PII detection: Newmean PII Large (Apache 2.0).</string>
+     <string name="about_attribution_android_robot">The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License.</string>
+     <string name="about_footer">Copyright 2026–2027 Daniele Salvatore Albano. Licensed under GPLv3 or later, without warranty.</string>
+ 
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt
+new file mode 100644
+index 0000000..51405ea
+--- /dev/null
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt
+@@ -0,0 +1,18 @@
++package com.danielealbano.androidremotecontrolmcp.mcp.tools
++
++import org.junit.jupiter.api.Assertions.assertFalse
++import org.junit.jupiter.api.Assertions.assertTrue
++import org.junit.jupiter.api.Test
++
++class ProtectedContentPolicyTest {
++    @Test
++    fun protectedDirectAccess() {
++        listOf("list_files", "read_file", "write_file", "share_file_via_web", "get_shared_content",
++            "take_camera_photo", "save_camera_video", "send_intent", "open_uri").forEach {
++            assertTrue(ProtectedContentPolicy.blocks(it), it)
++        }
++        listOf("get_screen_state", "list_apps", "tap", "press_key", "get_device_info").forEach {
++            assertFalse(ProtectedContentPolicy.blocks(it), it)
++        }
++    }
++}
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt
 index a144e8f..0e3212d 100644
 --- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt
