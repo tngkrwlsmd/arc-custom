@@ -1,5 +1,22 @@
 import unittest
-from build import next_version_code
+from build import next_version_code, download
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from io import BytesIO
+from hashlib import sha256
+
+class VerifiedAssetTest(unittest.TestCase):
+    def test_pinned_digest_is_required_for_changed_asset(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'fixture.apk'
+            digest = sha256(b"approved").hexdigest()
+            with patch("urllib.request.urlopen", return_value=BytesIO(b"changed")):
+                with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                    download("https://example.invalid/app.apk", path, digest)
+            with patch("urllib.request.urlopen", return_value=BytesIO(b"approved")):
+                download("https://example.invalid/app.apk", path, digest)
+            self.assertEqual(path.read_bytes(), b"approved")
 
 class VersionCodeTest(unittest.TestCase):
     def test_existing_local_upgrade(self):

@@ -36,17 +36,13 @@ def main():
     work=Path(os.environ["RUNNER_TEMP"])/"arc-build"
     work.mkdir()
     src=work/"source"
-    with urllib.request.urlopen(f"https://api.github.com/repos/{UPSTREAM}/releases/tags/{source_tag}",timeout=60) as r:
-        release=json.load(r)
-    if release["tag_name"]!=source_tag or release["draft"] or release["prerelease"]:raise ValueError("Not a stable upstream release")
-    matches=[a for a in release["assets"] if a["name"]==f"android-remote-control-mcp-{source_tag}-foss-release.apk"]
-    if len(matches)!=1:raise ValueError("Expected FOSS release missing")
-    asset=matches[0]
-    checksum=asset.get("digest","")
+    # ci_policy pins a single stable release and its asset digest before any build.
+    # Use that exact artifact on all runners, without a second unauthenticated API lookup.
+    checksum="sha256:"+os.environ["UPSTREAM_SHA256"]
     if not re.fullmatch(r"sha256:[a-f0-9]{64}",checksum):raise ValueError("Official digest missing")
-    if checksum[7:]!=os.environ["UPSTREAM_SHA256"]:raise ValueError("Upstream asset changed after check")
     official=work/"official.apk"
-    download(asset["browser_download_url"],official,checksum[7:])
+    asset_name=f"android-remote-control-mcp-{source_tag}-foss-release.apk"
+    download(f"https://github.com/{UPSTREAM}/releases/download/{source_tag}/{asset_name}",official,checksum[7:])
     run(["git","clone","--depth","1","--branch",source_tag,f"https://github.com/{UPSTREAM}.git",src])
     commit=run(["git","rev-parse","HEAD"],src,True).strip()
     if commit!=os.environ["UPSTREAM_COMMIT"]:raise ValueError("Upstream commit changed after check")
