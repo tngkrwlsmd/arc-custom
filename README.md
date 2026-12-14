@@ -41,6 +41,8 @@ Cloudflare 임시 터널 생성에서 HTTP 429가 발생하면 잠시 후 재시
 
 ## 빌드 및 배포
 
+**개인 PC에서 빌드할 필요가 없습니다.** `main` 또는 `dev/**` 브랜치에 패치·빌드 스크립트 변경을 커밋하면 [ARC development checks](https://github.com/tngkrwlsmd/arc-custom/actions/workflows/development.yml)가 GitHub 호스팅 Linux 실행 환경에서 원본 소스를 고정하고 필수 JVM 회귀 테스트와 서명되지 않은 APK 빌드를 수행합니다. Actions에서 직접 실행할 수도 있으며, 검증용 산출물은 7일간 보관됩니다. 이 과정은 서명 키를 사용하거나 공개 릴리스를 생성하지 않습니다. 실제 배포는 별도의 [ARC KO release](https://github.com/tngkrwlsmd/arc-custom/actions/workflows/release.yml)에서 검증과 기존 서명을 거쳐 진행합니다. MuMu 및 실기기 UI 시험에만 관련 기기 연결이 필요합니다.
+
 매일 03:17 KST에 공식 안정 릴리스를 확인하고 새 버전을 GitHub-hosted Runner에서 빌드합니다. 번역 누락, 패치 충돌, 필수 단위·회귀 테스트, 컴파일 및 검증 실패 시 배포하지 않습니다. 완성된 APK, SHA-256, 원본 커밋 및 빌드 정보는 공개 Releases에 저장됩니다. MuMu와 실제 스마트폰의 실기기 동작 테스트는 CI와 별도로 수행해야 합니다.
 
 공식 릴리스 APK의 검증된 터널 네이티브 라이브러리와 위치 데이터 자산을 재사용하며, Java/Kotlin 앱 코드와 ngrok Java 래퍼는 해당 공식 소스에서 빌드합니다. 앱 전용 수정 배포는 네 번째 숫자 버전(예: `1.13.0.1`)을 사용하여 이후 공식 버전(예: `1.13.1`)보다 낮은 순서를 유지합니다. 원본 버전과 커밋은 릴리스의 `release.json`에서 확인할 수 있습니다.
