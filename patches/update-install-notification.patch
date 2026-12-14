@@ -538,3 +538,21 @@ diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/vi
          every { settings.availableUpdate } returns flowOf(null)
          every { settings.autoUpdateCheckEnabled } returns flowOf(true)
          every { versionProvider.versionName } returns "1.10.0"
+@@ -129,7 +129,7 @@
+                 tracker.download(100, 100)
+                 tracker.verifying()
+                 tracker.preparingInstall()
+-                tracker.registerSession(1)
++                tracker.registerSession(1, 20012690L)
+                 UpdateInstallResult.ConfirmationRequested
+             }
+             viewModel.installUpdate(update)
+@@ -155,7 +155,7 @@
+             tracker.download(100, 100)
+             tracker.verifying()
+             tracker.preparingInstall()
+-            tracker.registerSession(2)
++            tracker.registerSession(2, 20012690L)
+             UpdateInstallResult.ConfirmationRequested
+         }
+         viewModel.installUpdate(update)
