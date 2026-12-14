@@ -29,7 +29,7 @@ def tunnel_sections(patch):
     for section in sections:
         header = section.splitlines()[0] if section else ""
         path = header.partition(" b/")[2]
-        if "/src/main/" in path and re.search(r"services/tunnel/|Tunnel|ServerConfig|Cloudflared|Ngrok|McpServerService|ControlSession|ControlPreferences|LoggedToolRegistration|McpToolRegistration", path, re.I):
+        if "/src/main/" in path and re.search(r"services/tunnel/|Tunnel|ServerConfig|Cloudflared|Ngrok|McpServerService|ControlSession|ControlPreferences|LoggedToolRegistration|McpToolRegistration|BrcReverseConnection", path, re.I):
             result.append(section.strip())
     return result
 
@@ -43,8 +43,10 @@ def tunnel_changed(previous):
     current = policy.read_text(encoding="utf8") if policy.is_file() else ""
     if prior_file(previous, "patches/apply_localhost.py").rstrip() != current.rstrip():
         return True
-    for path in ("patches/reverse-integration.patch", "patches/ci-tests.patch"):
-        if tunnel_sections(prior_file(previous, path)) != tunnel_sections((ROOT/path).read_text(encoding="utf8")):
+    for name in ("reverse-integration", "ci-tests", "accessibility-control", "navigation-verification", "host-navigation-sync", "portable-regression"):
+        path = f"patches/{name}.patch"
+        current = (ROOT/path).read_text(encoding="utf8") if (ROOT/path).is_file() else ""
+        if tunnel_sections(prior_file(previous, path)) != tunnel_sections(current):
             return True
     return False
 

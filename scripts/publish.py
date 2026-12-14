@@ -18,12 +18,14 @@ def main():
     tag=data["tag"]
     if data.get("customCommit")!=os.environ["GITHUB_SHA"]:
         raise ValueError("Custom source commit mismatch")
-    if data.get("customPatchSha256")!=sha(ROOT/"patches/reverse-integration.patch"):
-        raise ValueError("Custom patch checksum mismatch")
-    if data.get("ciPatchSha256")!=sha(ROOT/"patches/ci-tests.patch"):
-        raise ValueError("CI test patch checksum mismatch")
+    patches={"customPatchSha256":"reverse-integration.patch", "ciPatchSha256":"ci-tests.patch",
+             "accessibilityPatchSha256":"accessibility-control.patch", "navigationPatchSha256":"navigation-verification.patch",
+             "hostNavigationPatchSha256":"host-navigation-sync.patch", "portableRegressionPatchSha256":"portable-regression.patch"}
+    for field, name in patches.items():
+        if data.get(field)!=sha(ROOT/"patches"/name):
+            raise ValueError("Patch checksum mismatch: "+name)
     fields=("tag","upstreamTag","sourceCommit","upstreamSha256","customCommit",
-            "customPatchSha256","ciPatchSha256","versionCode","versionName","package")
+            *patches,"versionCode","versionName","package")
     def verify_receipt(path,scope):
         receipt=json.loads(path.read_text(encoding="utf8"))
         if any(receipt.get(k)!=data.get(k) for k in fields):
@@ -44,7 +46,7 @@ def main():
         data["liveTests"]={"status":"independent","reason":"upstream and tunnel implementation unchanged; live test is a separate run"}
     else:
         raise ValueError("Missing live-test gate decision")
-    if data["versionCode"]<=20012680:
+    if data["versionCode"]<=20012688:
         raise ValueError("APK cannot update existing local releases")
 
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:\.\d+)?",tag) or tag!=os.environ["RELEASE_TAG"]:raise ValueError("Release tag mismatch")

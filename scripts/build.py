@@ -8,9 +8,9 @@ from sdk import install
 ROOT=Path(__file__).resolve().parents[1]
 UPSTREAM="danielealbano/android-remote-control-mcp"
 PACKAGE="com.danielealbano.androidremotecontrolmcp.ko"
-# Local signed releases through 1.13.0.8 used codes through 20012680.
-# Never issue a replacement that cannot update those installations.
-LAST_LOCAL_VERSION_CODE=20012680
+# Local signed releases through 1.13.0.16 used codes through 20012688.
+# The 1.13.0.17 release must match the verified local build (20012689).
+LAST_LOCAL_VERSION_CODE=20012688
 
 def next_version_code(upstream, previous):
     code=max(int(upstream)+2,int(previous)+1,LAST_LOCAL_VERSION_CODE+1)

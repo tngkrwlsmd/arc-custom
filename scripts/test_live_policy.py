@@ -51,3 +51,6 @@ class LivePolicyTest(unittest.TestCase):
             with self.subTest(changes=changes):
                 with self.assertRaises(ValueError):
                     verify_live(dict(r,**changes))
+
+if __name__ == "__main__":
+    unittest.main()

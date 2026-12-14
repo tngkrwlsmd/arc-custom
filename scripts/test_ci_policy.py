@@ -31,6 +31,20 @@ class PolicyTest(unittest.TestCase):
                 self.assertTrue(tunnel_changed("previous"))
             with patch("ci_policy.ROOT", root), patch("ci_policy.prior_file", return_value=""):
                 self.assertFalse(tunnel_changed("previous"))
+    def test_new_patch_tunnel_changes_gate_live_checks(self):
+        for name in ("accessibility-control", "navigation-verification", "host-navigation-sync", "portable-regression"):
+            with self.subTest(name=name), TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "patches").mkdir()
+                for script in ("apply_patch.py", "update_access.py"):
+                    (root / "patches" / script).write_text("", encoding="utf8")
+                target = root / "patches" / (name + ".patch")
+                path = "app/src/main/kotlin/BrcReverseConnection.kt"
+                target.write_text(f"diff --git a/{path} b/{path}\n+change\n", encoding="utf8")
+                with patch("ci_policy.ROOT", root), patch("ci_policy.prior_file", return_value=""):
+                    self.assertTrue(tunnel_changed("previous"))
+                with patch("ci_policy.ROOT", root), patch("ci_policy.prior_file", side_effect=lambda ref, path: target.read_text(encoding="utf8") if path.endswith(name + ".patch") else ""):
+                    self.assertFalse(tunnel_changed("previous"))
     def test_only_production_tunnel_patch_sections_gate(self):
         text="diff --git a/app/src/main/foo/CloudflareTunnelProvider.kt b/app/src/main/foo/CloudflareTunnelProvider.kt\n+change\n"
         text+="diff --git a/app/src/test/CloudflareTunnelIntegrationTest.kt b/app/src/test/CloudflareTunnelIntegrationTest.kt\n+test\n"
