@@ -451,6 +451,140 @@ index f404f78..8e4e060 100644
      <string name="about_attribution_android_robot">The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License.</string>
      <string name="about_footer">Copyright 2026–2027 Daniele Salvatore Albano. Licensed under GPLv3 or later, without warranty.</string>
  
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/PrivacyModeIntegrationTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/PrivacyModeIntegrationTest.kt
+index dedfa6d..3b6cc87 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/PrivacyModeIntegrationTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/PrivacyModeIntegrationTest.kt
+@@ -5,15 +5,11 @@ package com.danielealbano.androidremotecontrolmcp.integration
+ import android.content.ClipData
+ import android.content.ClipboardManager
+ import android.content.Context
+-import android.graphics.Bitmap
+-import android.graphics.Canvas
+-import android.graphics.RectF
+ import android.view.accessibility.AccessibilityNodeInfo
+ import android.view.inputmethod.SurroundingText
+ import com.danielealbano.androidremotecontrolmcp.data.model.PlaceholderFormat
+ import com.danielealbano.androidremotecontrolmcp.data.model.PrivacyModeConfig
+ import com.danielealbano.androidremotecontrolmcp.data.model.RedactionMode
+-import com.danielealbano.androidremotecontrolmcp.data.model.ScreenshotData
+ import com.danielealbano.androidremotecontrolmcp.mcp.tools.stripUntrustedWarning
+ import com.danielealbano.androidremotecontrolmcp.privacy.PiiCategory
+ import com.danielealbano.androidremotecontrolmcp.privacy.PiiDetection
+@@ -26,15 +22,13 @@ import com.danielealbano.androidremotecontrolmcp.services.accessibility.ElementI
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.ScreenInfo
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.WindowData
+ import com.danielealbano.androidremotecontrolmcp.services.notifications.NotificationData
+-import com.danielealbano.androidremotecontrolmcp.services.screencapture.ScreenCaptureProvider
+ import io.mockk.Runs
+ import io.mockk.coEvery
++import io.mockk.coVerify
+ import io.mockk.every
+ import io.mockk.just
+ import io.mockk.mockk
+-import io.mockk.mockkConstructor
+ import io.mockk.slot
+-import io.mockk.unmockkConstructor
+ import io.mockk.verify
+ import io.modelcontextprotocol.kotlin.sdk.client.Client
+ import io.modelcontextprotocol.kotlin.sdk.types.TextContent
+@@ -417,85 +411,30 @@ class PrivacyModeIntegrationTest {
+         }
+ 
+     @Test
+-    fun `screenshot masking invoked with flagged bounds`() =
++    fun `privacy mode blocks screenshots with or without annotation`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
+             deps.setupTree(treeWith("john@example.com"))
+             every { deps.screenCaptureProvider.isScreenCaptureAvailable() } returns true
+ 
+-            val resized = mockk<Bitmap>(relaxed = true)
+-            val masked = mockk<Bitmap>(relaxed = true)
+-            coEvery { deps.screenCaptureProvider.captureScreenshotBitmap(any(), any()) } returns Result.success(resized)
+-            every { resized.copy(Bitmap.Config.ARGB_8888, true) } returns masked
+-            every { masked.width } returns 1080
+-            every { masked.height } returns 2400
+-
+-            mockkConstructor(Canvas::class)
+-            every { anyConstructed<Canvas>().drawRect(any<RectF>(), any()) } just Runs
+-
+-            val annotated = mockk<Bitmap>(relaxed = true)
+-            every { deps.screenshotAnnotator.annotate(masked, any(), any(), any()) } returns annotated
+-            every { deps.screenshotEncoder.bitmapToScreenshotData(any(), any()) } returns
+-                ScreenshotData(data = "dGVzdA==", width = 700, height = 500)
+-
+-            try {
+-                McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+-                    val result =
+-                        client.callTool(
+-                            name = "android_get_screen_state",
+-                            arguments = mapOf("include_screenshot" to true),
+-                        )
+-                    assertNotEquals(true, result.isError)
+-                }
+-                // The masked copy (not the raw captured bitmap) must be the one annotated/encoded.
+-                verify { deps.screenshotAnnotator.annotate(masked, any(), 1080, 2400) }
+-            } finally {
+-                unmockkConstructor(Canvas::class)
+-            }
+-        }
+-
+-    @Test
+-    fun `screenshot with annotate false encodes the masked copy`() =
+-        runTest {
+-            val deps = McpIntegrationTestHelper.createMockDependencies()
+-            McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
+-            deps.setupTree(treeWith("john@example.com"))
+-            every { deps.screenCaptureProvider.isScreenCaptureAvailable() } returns true
+-
+-            val resized = mockk<Bitmap>(relaxed = true)
+-            val masked = mockk<Bitmap>(relaxed = true)
+-            coEvery { deps.screenCaptureProvider.captureScreenshotBitmap(any(), any()) } returns Result.success(resized)
+-            every { resized.copy(Bitmap.Config.ARGB_8888, true) } returns masked
+-            every { masked.width } returns 1080
+-            every { masked.height } returns 2400
+-
+-            mockkConstructor(Canvas::class)
+-            every { anyConstructed<Canvas>().drawRect(any<RectF>(), any()) } just Runs
+-
+-            every { deps.screenshotEncoder.bitmapToScreenshotData(any(), any()) } returns
+-                ScreenshotData(data = "dGVzdA==", width = 700, height = 500)
+-
+-            try {
+-                McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
++            McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
++                for (annotate in listOf(true, false)) {
+                     val result =
+                         client.callTool(
+                             name = "android_get_screen_state",
+-                            arguments = mapOf("include_screenshot" to true, "annotate" to false),
++                            arguments = mapOf("include_screenshot" to true, "annotate" to annotate),
+                         )
+                     assertNotEquals(true, result.isError)
++                    assertTrue(result.content.all { it is TextContent })
++                    val output = result.content.joinToString { (it as TextContent).text }
++                    assertFalse(output.contains("john@example.com"))
++                    assertTrue(output.contains("EMAIL#"))
+                 }
+-                // The masked copy (not the raw captured bitmap) must be the one encoded, without annotation.
+-                verify(exactly = 1) {
+-                    deps.screenshotEncoder.bitmapToScreenshotData(masked, ScreenCaptureProvider.DEFAULT_QUALITY)
+-                }
+-                verify(exactly = 0) { deps.screenshotEncoder.bitmapToScreenshotData(resized, any()) }
+-                verify(exactly = 0) { deps.screenshotAnnotator.annotate(any(), any(), any(), any()) }
+-                verify(exactly = 1) { masked.recycle() }
+-                verify(exactly = 1) { resized.recycle() }
+-            } finally {
+-                unmockkConstructor(Canvas::class)
+             }
++            coVerify(exactly = 0) { deps.screenCaptureProvider.captureScreenshotBitmap(any(), any()) }
++            verify(exactly = 0) { deps.screenshotEncoder.bitmapToScreenshotData(any(), any()) }
++            verify(exactly = 0) { deps.screenshotAnnotator.annotate(any(), any(), any(), any()) }
+         }
+ 
+     private suspend fun screenStateText(client: Client): String {
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt
 new file mode 100644
 index 0000000..51405ea
@@ -547,6 +681,40 @@ index a144e8f..0e3212d 100644
 +        }
 +
  }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/testutil/PrivacyToolTestDoubles.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/testutil/PrivacyToolTestDoubles.kt
+index a622616..37c1941 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/testutil/PrivacyToolTestDoubles.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/testutil/PrivacyToolTestDoubles.kt
+@@ -17,6 +17,7 @@ import io.mockk.mockk
+ object PrivacyToolTestDoubles {
+     fun passthroughGate(): PrivacyToolGate {
+         val gate = mockk<PrivacyToolGate>()
++        coEvery { gate.isEnabled() } returns false
+         coEvery { gate.text(any(), any()) } answers { firstArg<String?>() }
+         coEvery { gate.texts(any()) } answers {
+             firstArg<List<Pair<String?, String>>>().map { it.first }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/AboutLegalNoticesTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/AboutLegalNoticesTest.kt
+index 7503d04..093cf9d 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/AboutLegalNoticesTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/AboutLegalNoticesTest.kt
+@@ -85,14 +85,14 @@ class AboutLegalNoticesTest {
+     }
+ 
+     @Test
+-    fun `no about string except the model attribution mentions MIT`() {
++    fun `about strings use Apache attribution for the new model`() {
+         val aboutStrings = stringsXml().filterKeys { it.startsWith("about_") }
+ 
+         aboutStrings.filterKeys { it != MODEL_ATTRIBUTION }.forEach { (name, value) ->
+             assertFalse(MIT_WORD.containsMatchIn(value)) { "$name still mentions MIT: $value" }
+         }
+-        assertTrue(MIT_WORD.containsMatchIn(aboutStrings.getValue(MODEL_ATTRIBUTION))) {
+-            "$MODEL_ATTRIBUTION must keep naming the model's own MIT license"
++        assertTrue(aboutStrings.getValue(MODEL_ATTRIBUTION).contains("Newmean PII Large (Apache 2.0)")) {
++            "$MODEL_ATTRIBUTION must identify the new model and its Apache 2.0 license"
+         }
+     }
+ 
 diff --git a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/DeterministicEngine.kt b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/DeterministicEngine.kt
 index b5e6e6a..6bc845e 100644
 --- a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/DeterministicEngine.kt
