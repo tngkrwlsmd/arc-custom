@@ -1,0 +1,83 @@
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
+@@ -162,6 +162,11 @@
+ 
+     private val directHandlers = mutableMapOf<String, suspend (CallToolRequest) -> CallToolResult>()
+ 
++    internal fun hasDirectHandler(name: String): Boolean {
++        requireNotNull(controlSession).checkOpen()
++        return directHandlers.containsKey(name)
++    }
++
+     /** Relay can only invoke handlers registered by the same permission-filtered registration pass. */
+     suspend fun invokeDirect(request: CallToolRequest): CallToolResult {
+         val session = requireNotNull(controlSession)
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
+@@ -4,6 +4,8 @@
+ import android.security.keystore.KeyGenParameterSpec
+ import android.security.keystore.KeyProperties
+ import android.util.Base64
++import android.view.Display
++import com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService
+ import com.danielealbano.androidremotecontrolmcp.mcp.McpToolException
+ import com.danielealbano.androidremotecontrolmcp.mcp.tools.LoggedToolRegistrar
+ import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
+@@ -533,12 +535,16 @@
+         }
+         val result = try {
+             withTimeout(110_000L) {
+-                cfg.registrar.invokeDirect(
+-                    CallToolRequest(CallToolRequestParams(
+-                        name = name,
+-                        arguments = McpJson.decodeFromString(JsonObject.serializer(), args.toString()),
+-                    )),
+-                )
++                if (name == "android_host_navigation_sync") {
++                    syncHostNavigation(cfg, args)
++                } else {
++                    cfg.registrar.invokeDirect(
++                        CallToolRequest(CallToolRequestParams(
++                            name = name,
++                            arguments = McpJson.decodeFromString(JsonObject.serializer(), args.toString()),
++                        )),
++                    )
++                }
+             }
+         } catch (_: TimeoutCancellationException) {
+             CallToolResult(content = listOf(TextContent(text = "Tool call timed out")), isError = true)
+@@ -551,6 +557,32 @@
+         }
+         return JSONObject(McpJson.encodeToString(CallToolResult.serializer(), result))
+     }
++    // Private relay handshake: never exposed as a public MCP tool.
++    private fun syncHostNavigation(cfg: ActiveTools, args: JSONObject): CallToolResult {
++        val action = args.optString("action")
++        val phase = args.optString("phase")
++        require(args.length() == 2 && action in setOf("home", "recents") && phase in setOf("prepare", "follow"))
++        cfg.gate.checkOpen()
++        if (!cfg.registrar.hasDirectHandler("android_press_$action")) {
++            return CallToolResult(content = listOf(TextContent(text = "Navigation tool disabled")), isError = true)
++        }
++        val service = McpAccessibilityService.instance
++            ?: return CallToolResult(content = listOf(TextContent(text = "Accessibility service not ready")), isError = true)
++        if (phase == "prepare") return CallToolResult(content = listOf(TextContent(text = "ARC_HOST_NAV_READY")))
++        service.clearFrameworkNodeCache()
++        val root = service.getWindowsOnAllDisplays().get(Display.DEFAULT_DISPLAY)
++            ?.firstOrNull { it.isFocused }?.root
++        if (root?.packageName?.toString() != "app.lawnchair") {
++            return CallToolResult(content = listOf(TextContent(text = "Host navigation display unconfirmed")), isError = true)
++        }
++        val overview = root.findAccessibilityNodeInfosByViewId("app.lawnchair:id/overview_panel").isNotEmpty()
++        if (overview != (action == "recents")) {
++            return CallToolResult(content = listOf(TextContent(text = "Host navigation screen unconfirmed")), isError = true)
++        }
++        service.followVerifiedGlobalAction(Display.DEFAULT_DISPLAY)
++        return CallToolResult(content = listOf(TextContent(text = "ARC_HOST_NAV_FOLLOWED")))
++    }
++
+     private fun readBounded(response: Response, max: Int): String {
+         val body = checkNotNull(response.body)
+         check(body.contentLength() <= max)
