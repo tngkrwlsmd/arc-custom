@@ -1,0 +1,540 @@
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallNotifications.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallNotifications.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallNotifications.kt
+@@ -0,0 +1,129 @@
++package com.danielealbano.androidremotecontrolmcp.services.update
++
++import android.Manifest
++import android.annotation.SuppressLint
++import android.app.Notification
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import androidx.core.app.NotificationCompat
++import androidx.core.app.NotificationManagerCompat
++import androidx.core.content.ContextCompat
++import androidx.core.content.pm.PackageInfoCompat
++import com.danielealbano.androidremotecontrolmcp.McpApplication
++import com.danielealbano.androidremotecontrolmcp.R
++import com.danielealbano.androidremotecontrolmcp.ui.MainActivity
++import com.danielealbano.androidremotecontrolmcp.utils.Logger
++import dagger.hilt.android.qualifiers.ApplicationContext
++import javax.inject.Inject
++import javax.inject.Singleton
++
++internal data class PendingUpdateSession(val id: Int, val versionCode: Long)
++
++/** The progress notification and persisted identity of our own PackageInstaller session. */
++@Singleton
++class UpdateInstallNotifications @Inject constructor(
++    @ApplicationContext private val context: Context,
++) {
++    private val preferences by lazy { context.getSharedPreferences("arc_update_install", Context.MODE_PRIVATE) }
++    private val manager get() = context.getSystemService(NotificationManager::class.java)
++
++    internal fun pendingSession(): PendingUpdateSession? {
++        val id = preferences.getInt("session", -1)
++        val version = preferences.getLong("version", -1L)
++        return if (id >= 0 && version > 0L) PendingUpdateSession(id, version) else null
++    }
++
++    internal fun rememberSession(id: Int, versionCode: Long) {
++        check(preferences.edit().putInt("session", id).putLong("version", versionCode).commit()) {
++            "Could not persist update installation session"
++        }
++    }
++
++    internal fun clearSession() {
++        preferences.edit().remove("session").remove("version").commit()
++    }
++
++    internal fun targetInstalled(versionCode: Long): Boolean =
++        runCatching {
++            val info = context.packageManager.getPackageInfo(context.packageName, 0)
++            PackageInfoCompat.getLongVersionCode(info) == versionCode
++        }.getOrDefault(false)
++
++    internal fun sessionExists(id: Int): Boolean =
++        runCatching { context.packageManager.packageInstaller.getSessionInfo(id) != null }.getOrDefault(false)
++
++    /** Do not leave an orphan installer notification after the download process is killed. */
++    internal fun clearStaleProgress() {
++        runCatching {
++            manager.activeNotifications
++                .firstOrNull { it.id == NOTIFICATION_ID && it.tag == null }
++                ?.takeIf { it.notification.flags and Notification.FLAG_ONGOING_EVENT != 0 }
++                ?.let { manager.cancel(NOTIFICATION_ID) }
++        }
++    }
++
++    @SuppressLint("MissingPermission") // canShow() checks the runtime permission and channel.
++    internal fun show(state: UpdateInstallUiState) {
++        runCatching {
++            if (state == UpdateInstallUiState.Idle) {
++                manager.cancel(NOTIFICATION_ID)
++                return@runCatching
++            }
++            if (!canShow(context)) return@runCatching
++            val message = when (state) {
++                UpdateInstallUiState.Idle -> return@runCatching
++                UpdateInstallUiState.Preparing -> context.getString(R.string.arc_update_preparing)
++                is UpdateInstallUiState.Downloading -> context.getString(R.string.arc_update_download_percent, state.percent)
++                UpdateInstallUiState.Verifying -> context.getString(R.string.arc_update_verifying)
++                UpdateInstallUiState.PreparingInstall -> context.getString(R.string.arc_update_preparing_install)
++                is UpdateInstallUiState.AwaitingConfirmation -> context.getString(R.string.arc_update_waiting_android)
++                UpdateInstallUiState.PermissionRequired -> context.getString(R.string.arc_update_permission_required)
++                UpdateInstallUiState.Failed -> context.getString(R.string.arc_update_install_failed)
++                UpdateInstallUiState.Cancelled -> context.getString(R.string.arc_update_install_cancelled)
++                UpdateInstallUiState.Completed -> context.getString(R.string.arc_update_install_completed)
++            }
++            val intent = Intent(context, MainActivity::class.java).apply {
++                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
++            }
++            val openApp = PendingIntent.getActivity(
++                context, REQUEST_CODE, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
++            )
++            val builder = NotificationCompat.Builder(context, McpApplication.UPDATE_CHANNEL_ID)
++                .setSmallIcon(R.drawable.ic_notification)
++                .setContentTitle(context.getString(
++                    if (state.busy) R.string.arc_update_notification_in_progress else R.string.arc_update_install_status,
++                ))
++                .setContentText(message)
++                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
++                .setContentIntent(openApp)
++                .setOngoing(state.busy)
++                .setAutoCancel(!state.busy)
++                .setOnlyAlertOnce(state.busy)
++                .setCategory(if (state.busy) NotificationCompat.CATEGORY_PROGRESS else NotificationCompat.CATEGORY_STATUS)
++            when {
++                state is UpdateInstallUiState.Downloading -> builder.setProgress(100, state.percent, false)
++                state.busy -> builder.setProgress(0, 0, true)
++                else -> builder.setProgress(0, 0, false)
++            }
++            manager.cancel(UpdateNotifierImpl.NOTIFICATION_ID)
++            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, builder.build())
++        }.onFailure { Logger.w("MCP:UpdateInstaller", "Could not display update installation notification") }
++    }
++
++    companion object {
++        const val NOTIFICATION_ID = 1008
++        private const val REQUEST_CODE = 8
++
++        fun canShow(context: Context): Boolean = runCatching {
++            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
++                PackageManager.PERMISSION_GRANTED &&
++                NotificationManagerCompat.from(context).areNotificationsEnabled() &&
++                context.getSystemService(NotificationManager::class.java)
++                    .getNotificationChannel(McpApplication.UPDATE_CHANNEL_ID)
++                    ?.importance?.let { it != NotificationManager.IMPORTANCE_NONE } == true
++        }.getOrDefault(false)
++    }
++}
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTracker.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTracker.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTracker.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTracker.kt
+@@ -8,6 +8,7 @@
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.delay
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ import javax.inject.Inject
+@@ -32,13 +33,49 @@
+ 
+ /** One app-wide install operation; callbacks from another session cannot overwrite it. */
+ @Singleton
+-class UpdateInstallTracker @Inject constructor() {
++class UpdateInstallTracker @Inject constructor(
++    private val notifications: UpdateInstallNotifications,
++) {
+     private val _state = MutableStateFlow<UpdateInstallUiState>(UpdateInstallUiState.Idle)
+     val state = _state.asStateFlow()
+     private var sessionId: Int? = null
+     private var confirmation: Intent? = null
+     private var requestInFlight = false
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
++
++    /** Reconcile our own committed install after Android restarts the application. */
++    @Synchronized
++    fun restorePendingInstall() {
++        if (_state.value.busy || sessionId != null) return
++        val saved = notifications.pendingSession()
++        if (saved == null) {
++            notifications.clearStaleProgress()
++            return
++        }
++        sessionId = saved.id
++        if (notifications.targetInstalled(saved.versionCode)) {
++            finish(UpdateInstallUiState.Completed)
++        } else if (notifications.sessionExists(saved.id)) {
++            publish(UpdateInstallUiState.AwaitingConfirmation())
++        } else {
++            // A terminal PackageInstaller receiver may be what started this process.
++            // Let that precise result arrive before clearing an abandoned session.
++            scope.launch {
++                delay(2000)
++                synchronized(this@UpdateInstallTracker) {
++                    if (sessionId == saved.id && _state.value == UpdateInstallUiState.Idle) {
++                        finish(if (notifications.targetInstalled(saved.versionCode)) UpdateInstallUiState.Completed
++                            else UpdateInstallUiState.Failed)
++                    }
++                }
++            }
++        }
++    }
++
++    private fun publish(value: UpdateInstallUiState) {
++        _state.value = value
++        notifications.show(value)
++    }
+ 
+     /** Keep the operation alive when the Activity or its ViewModel is recreated. */
+     @Synchronized
+@@ -62,10 +99,10 @@
+ 
+     @Synchronized
+     fun begin(): Boolean {
+-        if (_state.value.busy || requestInFlight) return false
++        if (_state.value.busy || requestInFlight || sessionId != null) return false
+         sessionId = null
+         confirmation = null
+-        _state.value = UpdateInstallUiState.Preparing
++        publish(UpdateInstallUiState.Preparing)
+         return true
+     }
+ 
+@@ -76,22 +113,23 @@
+         if (old !is UpdateInstallUiState.Preparing && old !is UpdateInstallUiState.Downloading) return
+         val percent = (received * 100 / total).toInt()
+         if (old is UpdateInstallUiState.Downloading && old.percent >= percent) return
+-        _state.value = UpdateInstallUiState.Downloading(percent)
++        publish(UpdateInstallUiState.Downloading(percent))
+     }
+ 
+     @Synchronized
+     fun verifying() {
+-        if (_state.value is UpdateInstallUiState.Downloading) _state.value = UpdateInstallUiState.Verifying
++        if (_state.value is UpdateInstallUiState.Downloading) publish(UpdateInstallUiState.Verifying)
+     }
+ 
+     @Synchronized
+     fun preparingInstall() {
+-        if (_state.value == UpdateInstallUiState.Verifying) _state.value = UpdateInstallUiState.PreparingInstall
++        if (_state.value == UpdateInstallUiState.Verifying) publish(UpdateInstallUiState.PreparingInstall)
+     }
+ 
+     @Synchronized
+-    fun registerSession(id: Int) {
+-        check(id >= 0 && _state.value == UpdateInstallUiState.PreparingInstall && sessionId == null)
++    fun registerSession(id: Int, versionCode: Long) {
++        check(id >= 0 && versionCode > 0L && _state.value == UpdateInstallUiState.PreparingInstall && sessionId == null)
++        notifications.rememberSession(id, versionCode)
+         sessionId = id
+     }
+ 
+@@ -102,17 +140,17 @@
+                 if (_state.value == UpdateInstallUiState.Preparing) finish(UpdateInstallUiState.PermissionRequired)
+             UpdateInstallResult.ConfirmationRequested ->
+                 if (_state.value == UpdateInstallUiState.PreparingInstall) {
+-                    _state.value = UpdateInstallUiState.AwaitingConfirmation()
++                    publish(UpdateInstallUiState.AwaitingConfirmation())
+                 }
+         }
+     }
+ 
+     @Synchronized
+     fun pending(id: Int, intent: Intent) {
+-        if (id < 0 || (sessionId != id && _state.value != UpdateInstallUiState.Idle)) return
++        if (id < 0 || sessionId != id) return
+         sessionId = id
+         confirmation = intent
+-        _state.value = UpdateInstallUiState.AwaitingConfirmation(canOpen = true)
++        publish(UpdateInstallUiState.AwaitingConfirmation(canOpen = true))
+     }
+ 
+     fun openConfirmation(context: Context) {
+@@ -133,12 +171,13 @@
+ 
+     @Synchronized
+     fun dismiss() {
+-        if (!_state.value.busy) finish(UpdateInstallUiState.Idle)
++        if (!_state.value.busy && sessionId == null) finish(UpdateInstallUiState.Idle)
+     }
+ 
+     private fun finish(result: UpdateInstallUiState) {
+         sessionId = null
+         confirmation = null
+-        _state.value = result
++        notifications.clearSession()
++        publish(result)
+     }
+ }
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/GithubUpdateInstaller.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/GithubUpdateInstaller.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/GithubUpdateInstaller.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/GithubUpdateInstaller.kt
+@@ -53,7 +53,7 @@
+                 try {
+                     verifyApk(apk, versionName, asset.versionCode)
+                     tracker.preparingInstall()
+-                    commitInstall(apk)
++                    commitInstall(apk, asset.versionCode)
+                     UpdateInstallResult.ConfirmationRequested
+                 } finally {
+                     apk.delete()
+@@ -204,7 +204,7 @@
+             }
+         }
+ 
+-        private fun commitInstall(apk: File) {
++        private fun commitInstall(apk: File, versionCode: Long) {
+             val installer = context.packageManager.packageInstaller
+             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                 setAppPackageName(context.packageName)
+@@ -213,7 +213,7 @@
+             }
+             val sessionId = installer.createSession(params)
+             try {
+-                tracker.registerSession(sessionId)
++                tracker.registerSession(sessionId, versionCode)
+                 installer.openSession(sessionId).use { session ->
+                     apk.inputStream().use { input ->
+                         session.openWrite("base.apk", 0, apk.length()).use { output ->
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpApplication.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpApplication.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpApplication.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/McpApplication.kt
+@@ -10,6 +10,7 @@
+ import com.danielealbano.androidremotecontrolmcp.services.apps.AppIconCache
+ import com.danielealbano.androidremotecontrolmcp.services.tunnel.arctunnel.ArcTunnelServiceAlertsImpl
+ import com.danielealbano.androidremotecontrolmcp.services.update.UpdateCheckScheduler
++import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallTracker
+ import com.danielealbano.androidremotecontrolmcp.startup.runFlavorStartupMigrations
+ import dagger.hilt.android.HiltAndroidApp
+ import kotlinx.coroutines.CoroutineScope
+@@ -32,6 +33,9 @@
+     @Inject
+     lateinit var workerFactory: HiltWorkerFactory
+ 
++    @Inject
++    lateinit var updateInstallTracker: UpdateInstallTracker
++
+     // On-demand WorkManager initialization (the default initializer is removed in the manifest) so the
+     // Hilt-provided worker factory is used for @HiltWorker construction. Built once (lazy): workerFactory
+     // is injected in super.onCreate(), before schedulePeriodic() first touches WorkManager.
+@@ -49,6 +53,7 @@
+         // on a background coroutine (non-blocking — must never stall onCreate). No-op in foss.
+         runFlavorStartupMigrations(this)
+         createNotificationChannels()
++        updateInstallTracker.restorePendingInstall()
+         ArcTunnelServiceAlertsImpl.clearLeftover(this)
+         configureOsmdroid()
+         appIconCache.preload()
+@@ -93,7 +98,7 @@
+                 getString(R.string.notification_channel_update_name),
+                 NotificationManager.IMPORTANCE_DEFAULT,
+             ).apply {
+-                description = "Notification when a newer app version is available"
++                description = "App update availability and installation progress"
+             }
+ 
+         val arcTunnelAlertChannel =
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -61,7 +61,11 @@
+ 
+         <receiver
+             android:name=".services.update.UpdateInstallReceiver"
+-            android:exported="false" />
++            android:exported="false">
++            <intent-filter>
++                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
++            </intent-filter>
++        </receiver>
+ 
+         <!-- Main Activity -->
+         <activity
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallReceiver.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallReceiver.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallReceiver.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallReceiver.kt
+@@ -15,6 +15,10 @@
+     @Inject lateinit var tracker: UpdateInstallTracker
+ 
+     override fun onReceive(context: Context, intent: Intent) {
++        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
++            tracker.restorePendingInstall()
++            return
++        }
+         if (intent.action != ACTION_INSTALL_STATUS) return
+         val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/UpdateInstallProgressCard.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/UpdateInstallProgressCard.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/UpdateInstallProgressCard.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/components/UpdateInstallProgressCard.kt
+@@ -16,9 +16,11 @@
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.unit.dp
+ import com.danielealbano.androidremotecontrolmcp.R
+ import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallUiState
++import com.danielealbano.androidremotecontrolmcp.services.update.UpdateInstallNotifications
+ 
+ @Composable
+ fun UpdateInstallProgressCard(
+@@ -26,6 +28,11 @@
+     onOpenConfirmation: () -> Unit,
+     onDismiss: () -> Unit,
+ ) {
++    // The system notification owns download progress. Retain the in-app fallback
++    // only when the user has disabled notification permission or its channel.
++    if ((state is UpdateInstallUiState.Downloading || state == UpdateInstallUiState.Preparing) &&
++        UpdateInstallNotifications.canShow(LocalContext.current)
++    ) return
+     val message = when (state) {
+         UpdateInstallUiState.Idle -> return
+         UpdateInstallUiState.Preparing -> stringResource(R.string.arc_update_preparing)
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -584,6 +584,7 @@
+     <string name="arc_update_install_cancelled">Update installation cancelled.</string>
+     <string name="arc_update_install_completed">Update installation completed.</string>
+     <string name="arc_update_install_status">App update</string>
++    <string name="arc_update_notification_in_progress">ARC update in progress</string>
+     <string name="arc_update_open_confirmation">Open confirmation</string>
+     <string name="permission_manage">Settings</string>
+     <string name="permission_not_granted">Not granted</string>
+diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
+--- a/app/src/main/res/values-ko/strings.xml
++++ b/app/src/main/res/values-ko/strings.xml
+@@ -526,6 +526,7 @@
+     <string name="arc_update_install_cancelled">업데이트 설치가 취소되었습니다.</string>
+     <string name="arc_update_install_completed">업데이트 설치가 완료되었습니다.</string>
+     <string name="arc_update_install_status">앱 업데이트</string>
++    <string name="arc_update_notification_in_progress">ARC 업데이트 중</string>
+     <string name="arc_update_open_confirmation">설치 확인 열기</string>
+     <string name="permission_manage">설정</string>
+     <string name="permission_not_granted">미허용</string>
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTrackerTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTrackerTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTrackerTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/update/UpdateInstallTrackerTest.kt
+@@ -2,6 +2,8 @@
+ 
+ import android.content.Intent
+ import io.mockk.mockk
++import io.mockk.every
++import io.mockk.verify
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.ExperimentalCoroutinesApi
+ import kotlinx.coroutines.test.UnconfinedTestDispatcher
+@@ -30,7 +32,7 @@
+ 
+     @Test
+     fun progressAndAndroidResultFollowRealStages() {
+-        val tracker = UpdateInstallTracker()
++        val tracker = UpdateInstallTracker(mockk(relaxed = true))
+         assertTrue(tracker.begin())
+         assertEquals(UpdateInstallUiState.Preparing, tracker.state.value)
+         tracker.download(250, 1000)
+@@ -42,7 +44,7 @@
+         tracker.verifying()
+         assertEquals(UpdateInstallUiState.Verifying, tracker.state.value)
+         tracker.preparingInstall()
+-        tracker.registerSession(42)
++        tracker.registerSession(42, 20012690L)
+         assertFalse(tracker.begin())
+         tracker.pending(42, mockk<Intent>())
+         assertEquals(UpdateInstallUiState.AwaitingConfirmation(true), tracker.state.value)
+@@ -57,12 +59,12 @@
+ 
+     @Test
+     fun terminalCallbackCannotBeOverwrittenByLateCommitReturn() {
+-        val tracker = UpdateInstallTracker()
++        val tracker = UpdateInstallTracker(mockk(relaxed = true))
+         assertTrue(tracker.begin())
+         tracker.download(1, 1)
+         tracker.verifying()
+         tracker.preparingInstall()
+-        tracker.registerSession(42)
++        tracker.registerSession(42, 20012690L)
+         tracker.installerFinished(42, UpdateInstallUiState.Failed)
+         tracker.requestCompleted(UpdateInstallResult.ConfirmationRequested)
+         assertEquals(UpdateInstallUiState.Failed, tracker.state.value)
+@@ -71,8 +73,59 @@
+     }
+ 
+     @Test
++    fun notificationTracksRealProgressAndTerminalState() {
++        val notifications = mockk<UpdateInstallNotifications>(relaxed = true)
++        val tracker = UpdateInstallTracker(notifications)
++        assertTrue(tracker.begin())
++        tracker.download(25, 100)
++        tracker.download(20, 100)
++        tracker.verifying()
++        tracker.preparingInstall()
++        tracker.registerSession(42, 20012690L)
++        tracker.pending(42, mockk<Intent>())
++        tracker.installerFinished(99, UpdateInstallUiState.Completed)
++        tracker.installerFinished(42, UpdateInstallUiState.Completed)
++        verify(exactly = 1) { notifications.show(UpdateInstallUiState.Downloading(25)) }
++        verify(exactly = 0) { notifications.show(UpdateInstallUiState.Downloading(20)) }
++        verify { notifications.rememberSession(42, 20012690L) }
++        verify { notifications.show(UpdateInstallUiState.AwaitingConfirmation(true)) }
++        verify(exactly = 1) { notifications.show(UpdateInstallUiState.Completed) }
++        verify { notifications.clearSession() }
++    }
++
++    @Test
++    fun persistedSessionRecoversAfterPackageReplacement() {
++        val notifications = mockk<UpdateInstallNotifications>(relaxed = true)
++        every { notifications.pendingSession() } returns PendingUpdateSession(42, 20012690L)
++        every { notifications.targetInstalled(20012690L) } returns true
++        val tracker = UpdateInstallTracker(notifications)
++        tracker.restorePendingInstall()
++        assertEquals(UpdateInstallUiState.Completed, tracker.state.value)
++        tracker.installerFinished(42, UpdateInstallUiState.Completed)
++        verify(exactly = 1) { notifications.show(UpdateInstallUiState.Completed) }
++        verify(exactly = 1) { notifications.clearSession() }
++    }
++
++    @Test
++    fun activeInstallerRestoredAndUnrelatedCallbackIgnored() {
++        val notifications = mockk<UpdateInstallNotifications>(relaxed = true)
++        every { notifications.pendingSession() } returns PendingUpdateSession(42, 20012690L)
++        every { notifications.targetInstalled(20012690L) } returns false
++        every { notifications.sessionExists(42) } returns true
++        val tracker = UpdateInstallTracker(notifications)
++        tracker.restorePendingInstall()
++        assertEquals(UpdateInstallUiState.AwaitingConfirmation(), tracker.state.value)
++        assertFalse(tracker.begin())
++        tracker.installerFinished(43, UpdateInstallUiState.Failed)
++        assertTrue(tracker.state.value.busy)
++        tracker.installerFinished(42, UpdateInstallUiState.Cancelled)
++        assertEquals(UpdateInstallUiState.Cancelled, tracker.state.value)
++        verify { notifications.show(UpdateInstallUiState.Cancelled) }
++    }
++
++    @Test
+     fun permissionFailureAndRetryAreVisible() {
+-        val tracker = UpdateInstallTracker()
++        val tracker = UpdateInstallTracker(mockk(relaxed = true))
+         assertTrue(tracker.begin())
+         tracker.requestCompleted(UpdateInstallResult.PermissionRequired)
+         assertEquals(UpdateInstallUiState.PermissionRequired, tracker.state.value)
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModelTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModelTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModelTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/UpdateViewModelTest.kt
+@@ -51,7 +51,7 @@
+         coordinator = mockk()
+         versionProvider = mockk()
+         installer = mockk()
+-        tracker = UpdateInstallTracker()
++        tracker = UpdateInstallTracker(mockk(relaxed = true))
+         every { settings.availableUpdate } returns flowOf(null)
+         every { settings.autoUpdateCheckEnabled } returns flowOf(true)
+         every { versionProvider.versionName } returns "1.10.0"
