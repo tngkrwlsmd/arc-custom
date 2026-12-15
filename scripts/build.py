@@ -1,5 +1,5 @@
 """Build ARC FOSS from a verified upstream release on a GitHub-hosted Linux runner."""
-import hashlib, json, os, re, shutil, subprocess, sys, urllib.request, zipfile
+import hashlib, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 from live_policy import classify
 from pathlib import Path
@@ -24,9 +24,38 @@ def run(args,cwd=None,capture=False):
 def digest(p):
     with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
 def download(url,dest,sha=None):
+    """Retry transient transport failures, but never accept an unverified asset."""
     if not url.startswith("https://"):raise ValueError("HTTPS required")
-    with urllib.request.urlopen(url,timeout=120) as inp,dest.open("wb") as out:shutil.copyfileobj(inp,out)
-    if sha and digest(dest)!=sha:raise ValueError("Upstream checksum mismatch")
+    dest=Path(dest)
+    partial=dest.with_name(dest.name+".part")
+    try:
+        for attempt in range(4):
+            delay=10*(2**attempt)
+            try:
+                with urllib.request.urlopen(url,timeout=120) as inp,partial.open("wb") as out:
+                    shutil.copyfileobj(inp,out)
+            except urllib.error.HTTPError as exc:
+                status=exc.code
+                retry_after=exc.headers.get("Retry-After","") if exc.headers else ""
+                exc.close()
+                if status not in (408,429,500,502,503,504) or attempt==3:raise
+                if retry_after.isascii() and retry_after.isdecimal():
+                    delay=max(delay,int(retry_after))
+                # A long server-mandated delay is a failed build, not a reason to
+                # retry early or to silently drop dependency verification.
+                if delay>120:raise
+                print(f"Transient HTTP {status}; retrying download in {delay}s",flush=True)
+            except (urllib.error.URLError,TimeoutError,ConnectionError):
+                if attempt==3:raise
+                print(f"Transient download connection failure; retrying in {delay}s",flush=True)
+            else:
+                if sha and digest(partial)!=sha:raise ValueError("Upstream checksum mismatch")
+                partial.replace(dest)
+                return
+            partial.unlink(missing_ok=True)
+            time.sleep(delay)
+    finally:
+        partial.unlink(missing_ok=True)
 def main():
     release_tag,mode=sys.argv[1:]
     if mode not in ("test","build","external"):raise ValueError("Invalid CI stage")
