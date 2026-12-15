@@ -61,6 +61,10 @@ def apply_translation(root):
     edit(root,Path("app/src/main/res/values/strings.xml"),[
        ('<string name="app_name">Android Remote Control MCP</string>','<string name="app_name">Android Remote Control MCP (KO)</string>',"app label",1),
        ('<string name="share_target_label">Android Remote Control MCP</string>','<string name="share_target_label">Android Remote Control MCP (KO)</string>',"share label",1)])
+    # Keep the upstream baseline intact; override the model-specific text after translation validation.
+    edit(root,Path("app/src/main/res/values/strings.xml"),[
+       ('<string name="privacy_consent_message">Privacy Mode needs a ~154 MB detection model, downloaded once from Hugging Face (the open-source ai4privacy model) and verified by checksum. Continue?</string>',
+        '<string name="privacy_consent_message">Privacy Mode needs the Newmean PII Large Q4 model and tokenizer (~21.5 MB total), downloaded once from Hugging Face and verified by checksum. Continue?</string>',"privacy consent text",1)])
     print(f"Korean resource entries: {len(output)}")
 
 def apply_display(root):
