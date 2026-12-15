@@ -441,7 +441,7 @@
     <string name="settings_privacy_subtitle">AI 서비스에 개인정보 숨기기</string>
     <string name="privacy_enable_label">개인정보 보호 모드 활성화</string>
     <string name="privacy_consent_title">탐지 모델을 다운로드할까요?</string>
-    <string name="privacy_consent_message">개인정보 보호 모드에는 약 154MB의 탐지 모델이 필요합니다. Hugging Face에서 오픈소스 ai4privacy 모델을 한 번 다운로드하고 체크섬으로 검증합니다. 계속할까요?</string>
+    <string name="privacy_consent_message">개인정보 보호 모드에는 약 21.5MB의 Newmean PII Large Q4 모델 및 토크나이저가 필요합니다. Hugging Face에서 한 번 다운로드하고 체크섬으로 검증합니다. 계속할까요?</string>
     <string name="privacy_consent_confirm">다운로드 후 활성화</string>
     <string name="privacy_consent_cancel">취소</string>
     <string name="privacy_download_progress">모델 다운로드 중… %1$d%%</string>

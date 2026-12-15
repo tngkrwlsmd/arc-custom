@@ -503,7 +503,7 @@
     <string name="settings_privacy_subtitle">Hide personal data from AI providers</string>
     <string name="privacy_enable_label">Enable Privacy Mode</string>
     <string name="privacy_consent_title">Download detection model?</string>
-    <string name="privacy_consent_message">Privacy Mode needs a ~154 MB detection model, downloaded once from Hugging Face (the open-source ai4privacy model) and verified by checksum. Continue?</string>
+    <string name="privacy_consent_message">Privacy Mode needs the Newmean PII Large Q4 model and tokenizer (~21.5 MB total), downloaded once from Hugging Face and verified by checksum. Continue?</string>
     <string name="privacy_consent_confirm">Download and enable</string>
     <string name="privacy_consent_cancel">Cancel</string>
     <string name="privacy_download_progress">Downloading model… %1$d%%</string>
