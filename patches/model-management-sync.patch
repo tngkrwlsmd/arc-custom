@@ -1,0 +1,367 @@
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
+index da86e95..172ec6e 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
+@@ -74,6 +74,70 @@ class PrivacyModeManager
+         suspend fun isModelReady(): Boolean = withContext(ioDispatcher) { store.isReady() }
+ 
+         private val readinessMutex = Mutex()
++        private val modelOperation = Mutex()
++        private val mutableManagingModel = MutableStateFlow(false)
++        val managingModel = mutableManagingModel.asStateFlow()
++        private val mutableManagementFailed = MutableStateFlow(false)
++        val managementFailed = mutableManagementFailed.asStateFlow()
++
++        fun manageModelInBackground(remove: Boolean) {
++            managerScope.launch {
++                modelOperation.withLock {
++                    mutableManagingModel.value = true
++                    mutableManagementFailed.value = false
++                    try {
++                        readinessMutex.withLock {
++                            if (remove) {
++                                check(!currentConfig().enabled && !benchmarkRunning.value)
++                                runner.close()
++                                store.removeCurrentAssets()
++                                mutableStatus.value = PrivacyModeStatus.Disabled
++                            } else {
++                                downloader.download().getOrThrow()
++                            }
++                        }
++                    } catch (e: CancellationException) {
++                        throw e
++                    } catch (_: Exception) {
++                        mutableManagementFailed.value = true
++                    } finally {
++                        mutableManagingModel.value = false
++                    }
++                }
++            }
++        }
++
++
++        suspend fun modelStatusSnapshot(): org.json.JSONObject = withContext(ioDispatcher) {
++            val config = currentConfig()
++            val download = downloadState.value
++            val ready = store.isReady()
++            val busy = enableInProgress.value || managingModel.value
++            val state = when {
++                busy && download is DownloadState.Downloading -> "downloading"
++                busy && download is DownloadState.Verifying -> "verifying"
++                busy -> "busy"
++                managementFailed.value || (config.enabled && status.value is PrivacyModeStatus.Unavailable) -> "error"
++                config.enabled && status.value is PrivacyModeStatus.Ready && ready -> "active"
++                ready -> "installed"
++                else -> "missing"
++            }
++            org.json.JSONObject()
++                .put("type", "model_status")
++                .put("version", "newmean-large-v1.1-q4")
++                .put("state", state)
++                .put("enabled", config.enabled)
++                .put("cachedBytes", store.cachedBytes())
++                .put("modelBytes", store.assets.sumOf { it.sizeBytes })
++                .apply {
++                    if (state == "downloading" && download is DownloadState.Downloading) {
++                        val prior = store.assets.takeWhile { it.fileName != download.assetName }.sumOf { it.sizeBytes }
++                        val size = store.assets.firstOrNull { it.fileName == download.assetName }?.sizeBytes ?: 0L
++                        put("progress", ((prior + size * download.progressPercent.coerceIn(0, 100) / 100) * 100 /
++                            store.assets.sumOf { it.sizeBytes }).toInt())
++                    }
++                }
++        }
+ 
+         suspend fun selfCheck(): PrivacyModeStatus = readinessMutex.withLock { checkAndMigrate() }
+ 
+@@ -114,6 +178,9 @@ class PrivacyModeManager
+             }
+ 
+         suspend fun enableWithDownload(): Result<PrivacyModeStatus> =
++            modelOperation.withLock { enableWithDownloadLocked() }
++
++        private suspend fun enableWithDownloadLocked(): Result<PrivacyModeStatus> =
+             withContext(ioDispatcher) {
+                 // enableInProgress covers download + warm-up only; the first-time benchmark below
+                 // runs OUTSIDE the window so the user can still toggle Privacy Mode off while it
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
+index 7648e95..165361b 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
+@@ -52,12 +52,13 @@ object BrcReverseConnection {
+     private val _registered = MutableStateFlow(false)
+     val registered = _registered.asStateFlow()
+     private var context: Context? = null
+-    private data class ActiveTools(val registrar: LoggedToolRegistrar, val gate: ControlSession)
++    private data class ActiveTools(val registrar: LoggedToolRegistrar, val gate: ControlSession, val modelSnapshot: (suspend () -> JSONObject)?)
+     private var activeTools: ActiveTools? = null
+     private var scope: CoroutineScope? = null
+     private var socket: WebSocket? = null
+     private var task: Job? = null
+     private var retry: Job? = null
++    private var modelReporter: Job? = null
+     private var failures = 0
+     private var generation = 0L
+ 
+@@ -400,10 +401,10 @@ object BrcReverseConnection {
+         checkRemoval(c)
+     }
+     @Synchronized
+-    fun attach(c: Context, registrar: LoggedToolRegistrar, gate: ControlSession) {
++    fun attach(c: Context, registrar: LoggedToolRegistrar, gate: ControlSession, modelSnapshot: (suspend () -> JSONObject)? = null) {
+         gate.checkOpen()
+         context = c.applicationContext
+-        activeTools = ActiveTools(registrar, gate)
++        activeTools = ActiveTools(registrar, gate, modelSnapshot)
+         refresh(c)
+         restart()
+     }
+@@ -417,6 +418,8 @@ object BrcReverseConnection {
+     private fun stopConnection() {
+         generation++
+         retry?.cancel()
++        modelReporter?.cancel()
++        modelReporter = null
+         task?.cancel()
+         socket?.cancel()
+         scope?.cancel()
+@@ -450,6 +453,31 @@ object BrcReverseConnection {
+                     if (epoch != generation || socket !== webSocket || !cfg.gate.isOpen) { webSocket.cancel(); return }
+                     failures = 0
+                     _status.value = "온라인"
++                    modelReporter?.cancel()
++                    val snapshot = cfg.modelSnapshot
++                    if (snapshot != null && response.header("X-ARC-Model-Status") == "1") modelReporter = scope?.launch {
++                        var last: String? = null
++                        while (isActive) {
++                            val output = try {
++                                snapshot().toString()
++                            } catch (e: CancellationException) {
++                                throw e
++                            } catch (_: Exception) {
++                                null
++                            }
++                            synchronized(this@BrcReverseConnection) {
++                                if (epoch != generation || socket !== webSocket || !cfg.gate.isOpen) return@launch
++                                if (output != null && output != last) {
++                                    if (!webSocket.send(output)) {
++                                        webSocket.cancel()
++                                        return@launch
++                                    }
++                                    last = output
++                                }
++                            }
++                            delay(1000L)
++                        }
++                    }
+                 }
+             }
+             override fun onMessage(webSocket: WebSocket, text: String) {
+@@ -506,6 +534,8 @@ object BrcReverseConnection {
+     private fun lost(epoch: Long, ws: WebSocket, cfg: ActiveTools, token: String, http: Int) {
+         if (epoch != generation || socket !== ws) return
+         socket = null
++        modelReporter?.cancel()
++        modelReporter = null
+         task?.cancel()
+         task = null
+         if (!cfg.gate.isOpen) return
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
+index 211ecba..3a2cba4 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerService.kt
+@@ -275,7 +275,7 @@ class McpServerService : Service() {
+             )
+             session.checkOpen()
+             if (relayOnly) {
+-                BrcReverseConnection.attach(applicationContext, registrar, session)
++                BrcReverseConnection.attach(applicationContext, registrar, session) { privacyModeManager.modelStatusSnapshot() }
+                 if (config.privacyModeConfig.enabled) {
+                     coroutineScope.launch {
+                         val message = privacyStatusLogMessage(privacyModeManager.selfCheck())
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PrivacySettingsScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PrivacySettingsScreen.kt
+index 2617ceb..0d5e6c7 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PrivacySettingsScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PrivacySettingsScreen.kt
+@@ -28,6 +28,9 @@ import androidx.compose.material3.TopAppBar
+ import androidx.compose.material3.minimumInteractiveComponentSize
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.res.stringResource
+@@ -60,7 +63,27 @@ fun PrivacySettingsScreen(
+     val enableInProgress by viewModel.privacyEnableInProgress.collectAsStateWithLifecycle()
+     val benchmarkRunning by viewModel.privacyBenchmarkRunning.collectAsStateWithLifecycle()
+ 
+-    val downloadInProgress = downloadState is DownloadState.Downloading || downloadState is DownloadState.Verifying
++    val managingModel by viewModel.managingModel.collectAsStateWithLifecycle()
++    val managementFailed by viewModel.managementFailed.collectAsStateWithLifecycle()
++    var confirmModelAction by remember { mutableStateOf<String?>(null) }
++    val downloadInProgress = downloadState is DownloadState.Downloading || downloadState is DownloadState.Verifying || managingModel
++
++    confirmModelAction?.let { action ->
++        AlertDialog(
++            onDismissRequest = { confirmModelAction = null },
++            title = { Text(stringResource(if (action == "remove") R.string.model_remove else R.string.model_download)) },
++            text = { Text(stringResource(if (action == "remove") R.string.model_remove_confirm else R.string.privacy_consent_message)) },
++            confirmButton = {
++                TextButton(onClick = {
++                    confirmModelAction = null
++                    if (action == "remove") viewModel.removeModel() else viewModel.downloadModel()
++                }) { Text(stringResource(R.string.model_confirm)) }
++            },
++            dismissButton = {
++                TextButton(onClick = { confirmModelAction = null }) { Text(stringResource(R.string.privacy_consent_cancel)) }
++            },
++        )
++    }
+ 
+     if (consentRequired) {
+         AlertDialog(
+@@ -141,6 +164,20 @@ fun PrivacySettingsScreen(
+ 
+             Spacer(Modifier.height(16.dp))
+ 
++            Text(stringResource(R.string.model_local_management), style = MaterialTheme.typography.titleSmall)
++            Row {
++                TextButton(
++                    enabled = !downloadInProgress && !enableInProgress && !benchmarkRunning,
++                    onClick = { confirmModelAction = "download" },
++                ) { Text(stringResource(R.string.model_download)) }
++                TextButton(
++                    enabled = !config.enabled && !downloadInProgress && !enableInProgress && !benchmarkRunning,
++                    onClick = { confirmModelAction = "remove" },
++                ) { Text(stringResource(R.string.model_remove)) }
++            }
++            if (config.enabled) Text(stringResource(R.string.model_disable_before_remove))
++            if (managementFailed) Text(stringResource(R.string.model_management_failed), color = MaterialTheme.colorScheme.error)
++
+             // 4. Protected categories
+             Text(
+                 text = stringResource(R.string.privacy_categories_header),
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModel.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModel.kt
+index 83a3cfb..7cb080c 100644
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModel.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModel.kt
+@@ -91,6 +91,12 @@ class PrivacyViewModel
+             mutableConsentRequired.value = false
+         }
+ 
++        val managingModel = privacyModeManager.managingModel
++        val managementFailed = privacyModeManager.managementFailed
++
++        fun downloadModel() = privacyModeManager.manageModelInBackground(remove = false)
++        fun removeModel() = privacyModeManager.manageModelInBackground(remove = true)
++
+         fun disablePrivacyMode() {
+             viewModelScope.launch {
+                 settingsRepository.updatePrivacyModeEnabled(false)
+diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
+index c8d15be..488d24e 100644
+--- a/app/src/main/res/values-ko/strings.xml
++++ b/app/src/main/res/values-ko/strings.xml
+@@ -535,4 +535,11 @@
+     <string name="permission_accessibility_connecting">서비스 연결 중</string>
+     <string name="permission_accessibility_disconnected">권한 허용됨 · 서비스 연결 필요</string>
+     <string name="permission_accessibility_failed">접근성 서비스 오류</string>
++    <string name="model_download">모델 다운로드</string>
++    <string name="model_remove">모델 제거</string>
++    <string name="model_remove_confirm">다운로드한 모델 파일을 제거하시겠습니까? 개인정보 보호 설정은 유지됩니다.</string>
++    <string name="model_confirm">확인</string>
++    <string name="model_local_management">기기 내 모델 관리</string>
++    <string name="model_disable_before_remove">제거하려면 개인정보 보호 모드를 먼저 끄세요.</string>
++    <string name="model_management_failed">모델 변경 실패. 상태를 확인하고 다시 시도하세요.</string>
+ </resources>
+\ No newline at end of file
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 8e4e060..66efee3 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -593,4 +593,11 @@
+     <string name="permission_accessibility_connecting">Service connecting</string>
+     <string name="permission_accessibility_disconnected">Permission enabled; service connection required</string>
+     <string name="permission_accessibility_failed">Accessibility service error</string>
++    <string name="model_download">Download model</string>
++    <string name="model_remove">Remove model</string>
++    <string name="model_remove_confirm">Remove downloaded model files? Privacy settings are preserved.</string>
++    <string name="model_confirm">Confirm</string>
++    <string name="model_local_management">On-device model management</string>
++    <string name="model_disable_before_remove">Turn off Privacy Mode before removing the model.</string>
++    <string name="model_management_failed">Model operation failed. Check its status and try again.</string>
+ </resources>
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModelTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModelTest.kt
+index 4a3e7e9..7ba7aa9 100644
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModelTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModelTest.kt
+@@ -62,6 +62,8 @@ class PrivacyViewModelTest {
+         every { privacyModeManager.downloadState } returns downloadStateFlow
+         every { privacyModeManager.enableInProgress } returns MutableStateFlow(false)
+         every { privacyModeManager.benchmarkRunning } returns MutableStateFlow(false)
++        every { privacyModeManager.managingModel } returns MutableStateFlow(false)
++        every { privacyModeManager.managementFailed } returns MutableStateFlow(false)
+ 
+         viewModel = PrivacyViewModel(settingsRepository, privacyModeManager)
+     }
+diff --git a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStore.kt b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStore.kt
+index 5464507..8b5bc11 100644
+--- a/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStore.kt
++++ b/privacy/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStore.kt
+@@ -49,6 +49,24 @@ class PrivacyModelStore(
+         }
+     }
+ 
++    private fun managedFiles(): List<File> {
++        val directory = File(baseDir, profile.directory)
++        if (!Files.exists(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) return emptyList()
++        require(Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS))
++        require(directory.canonicalFile == File(baseDir.canonicalFile, profile.directory))
++        return (assets.flatMap { listOf(it.fileName, it.fileName + PART_SUFFIX) } + MARKER_NAME)
++            .map { File(directory, it) }
++            .filter { Files.exists(it.toPath(), LinkOption.NOFOLLOW_LINKS) }
++            .also { files -> require(files.all { Files.isRegularFile(it.toPath(), LinkOption.NOFOLLOW_LINKS) }) }
++    }
++
++    fun cachedBytes(): Long = managedFiles().filterNot { it.name == MARKER_NAME }.sumOf { it.length() }
++
++    fun removeCurrentAssets() {
++        val files = managedFiles()
++        files.sortedBy { if (it.name == MARKER_NAME) 0 else 1 }.forEach { Files.delete(it.toPath()) }
++    }
++
+     private fun legacyDirectory(): File? {
+         if (profile != PrivacyModelAssets.NEWMEAN_LARGE) return null
+         val old = File(baseDir, PrivacyModelAssets.LEGACY.directory)
+diff --git a/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStoreTest.kt b/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStoreTest.kt
+index ea624d9..742898b 100644
+--- a/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStoreTest.kt
++++ b/privacy/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/model/PrivacyModelStoreTest.kt
+@@ -69,6 +69,26 @@ class PrivacyModelStoreTest {
+         assertFalse(part.exists())
+         assertTrue(real.exists())
+     }
++    @Test
++    fun `removal removes only the selected profile known files`() {
++        val next = PrivacyModelStore(tempDir, PrivacyModelAssets.NEWMEAN_LARGE)
++        next.modelFile().writeText("weights")
++        next.tokenizerFile().writeText("tokens")
++        val directory = next.modelFile().parentFile!!
++        val unrelated = File(directory, "user-file.txt").apply { writeText("keep") }
++        val partial = File(directory, next.modelFile().name + PrivacyModelStore.PART_SUFFIX).apply { writeText("part") }
++        next.writeVerifiedMarker()
++        store.modelFile().writeText("legacy")
++        org.junit.jupiter.api.Assertions.assertEquals(17L, next.cachedBytes())
++        next.removeCurrentAssets()
++        org.junit.jupiter.api.Assertions.assertEquals(0L, next.cachedBytes())
++        assertFalse(next.isReady())
++        assertFalse(partial.exists())
++        assertTrue(unrelated.exists())
++        assertTrue(store.modelFile().exists())
++        next.removeCurrentAssets()
++    }
++
+     @Test
+     fun `migration preserves old files until new profile ready and preserves unknown files`() {
+         seedBothFilesAtExpectedSizes()

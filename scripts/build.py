@@ -101,6 +101,9 @@ def main():
     privacy_model_patch=ROOT/"patches/privacy-model-migration.patch"
     run(["git","apply","--check","--whitespace=error",privacy_model_patch],src)
     run(["git","apply","--whitespace=error",privacy_model_patch],src)
+    model_management_patch=ROOT/"patches/model-management-sync.patch"
+    run(["git","apply","--check","--whitespace=error",model_management_patch],src)
+    run(["git","apply","--whitespace=error",model_management_patch],src)
     sdk=Path(os.environ["ANDROID_HOME"])
     gradle=src/"app/build.gradle.kts"
     build=gradle.read_text(encoding="utf-8")
