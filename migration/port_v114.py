@@ -655,6 +655,14 @@ class ForegroundWindowTest {
 }
 """, encoding="utf8")
         report["display_focus_overlay"] = "applied"
+        # Quick Tunnel creation can succeed before its new public DNS record
+        # becomes visible. Keep the HTTP response and tunnel teardown checks
+        # mandatory, but allow bounded propagation time on busy CI runners.
+        test_edit("integration/CloudflareTunnelIntegrationTest.kt", [
+            ("private const val FETCH_MAX_RETRIES = 5", "private const val FETCH_MAX_RETRIES = 10"),
+            ("private const val DNS_PROPAGATION_DELAY_MS = 30_000L", "private const val DNS_PROPAGATION_DELAY_MS = 90_000L"),
+            ("private const val TUNNEL_TEST_TIMEOUT_SECONDS = 360L", "private const val TUNNEL_TEST_TIMEOUT_SECONDS = 600L"),
+        ])
         report["candidate_translation"] = verify_translation(
             resource_map(new / EN), resource_map(new / KO), "candidate Korean including shell settings"
         )
