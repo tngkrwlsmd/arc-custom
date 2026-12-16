@@ -211,6 +211,9 @@ def resolve(path, data):
         LaunchedEffect(context) { ControlPreferences.readMode(context) }
         val directOnly = setOf(SettingsRoute.Access.route, SettingsRoute.Security.route, SettingsRoute.Tunnel.route)
         SETTINGS_INDEX_ENTRIES.filter { mode != ControlMode.RELAY || it.route !in directOnly }.forEach { entry ->""")
+    if name == "McpServerService.kt":
+        text = replace_once(text, 'ServerStatus.Running(port = 0, bindingAddress = "ARC Relay", relayOnly = true)',
+            'ServerStatus.Running(port = 0, bindingAddress = "ARC Relay", httpsEnabled = false, oauthEnabled = false, publicUrlOverride = "", relayOnly = true)')
     text = dedupe_imports(text)
     if "<<<<<<< " in text or "||||||| " in text or ">>>>>>> " in text:
         raise ValueError("Unresolved marker: " + path)
