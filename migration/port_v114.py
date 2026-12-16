@@ -707,6 +707,69 @@ class ForegroundWindowTest {
             ("private const val DNS_PROPAGATION_DELAY_MS = 30_000L", "private const val DNS_PROPAGATION_DELAY_MS = 90_000L"),
             ("private const val TUNNEL_TEST_TIMEOUT_SECONDS = 360L", "private const val TUNNEL_TEST_TIMEOUT_SECONDS = 600L"),
         ])
+        # Retrying a hostname that was never published cannot repair its
+        # DNS record. Replace that Quick Tunnel once, while retaining the
+        # end-to-end HTTPS and teardown assertions for a successful run.
+        test_edit("integration/CloudflareTunnelIntegrationTest.kt", [
+            ("""            // Start the tunnel and wait for it to report Connected status
+            val connected = startTunnelWithRetry(localPort)
+            val tunnelUrl = connected.endpoints.single().url
+            assertTrue(tunnelUrl.startsWith("https://"))
+            assertTrue(tunnelUrl.contains(".trycloudflare.com"))
+            assertEquals(TunnelProviderType.CLOUDFLARE, connected.providerType)
+
+            // Wait for Cloudflare DNS to propagate the new subdomain record.
+            // Without this delay the first lookup may get NXDOMAIN, which the
+            // JVM negative-caches, causing all subsequent retries to fail too.
+            delay(DNS_PROPAGATION_DELAY_MS)
+
+            // Make an HTTP GET request through the tunnel
+            val response = fetchUrlWithRetry(tunnelUrl)
+            assertTrue(
+                response.contains(EXPECTED_RESPONSE_BODY),
+                "Expected response to contain '$EXPECTED_RESPONSE_BODY' but got: $response",
+            )
+
+            // Stop the tunnel and verify status returns to Disconnected
+            provider.stop()
+            assertEquals(TunnelStatus.Disconnected, provider.status.value)
+""", """            // A missing DNS record may be specific to one newly issued
+            // Quick Tunnel. Close it before requesting a replacement.
+            for (attempt in 1..2) {
+                val connected = startTunnelWithRetry(localPort)
+                val tunnelUrl = connected.endpoints.single().url
+                assertTrue(tunnelUrl.startsWith("https://"))
+                assertTrue(tunnelUrl.contains(".trycloudflare.com"))
+                assertEquals(TunnelProviderType.CLOUDFLARE, connected.providerType)
+                delay(DNS_PROPAGATION_DELAY_MS)
+                try {
+                    val response = fetchUrlWithRetry(tunnelUrl)
+                    assertTrue(
+                        response.contains(EXPECTED_RESPONSE_BODY),
+                        "Expected response to contain '$EXPECTED_RESPONSE_BODY' but got: $response",
+                    )
+                    return@runBlocking
+                } catch (e: UnpublishedTunnelDns) {
+                    System.err.println("Quick Tunnel DNS unavailable on allocation $attempt: " + e.message)
+                    if (attempt == 2) throw e
+                } finally {
+                    provider.stop()
+                    assertEquals(TunnelStatus.Disconnected, provider.status.value)
+                }
+                provider = CloudflareTunnelProvider(binaryResolver = binaryResolver)
+            }
+            fail<Unit>("No Quick Tunnel passed end-to-end HTTPS verification")
+"""),
+            ("""            abort<Unit>("$summary (the DNS name of the tunnel never resolved)")""",
+             """            throw UnpublishedTunnelDns("$summary (the DNS name of the tunnel never resolved)")"""),
+            ("""    private fun fetchWithIndependentDns(url: String): String? {""",
+             """    private class UnpublishedTunnelDns(message: String) : java.io.IOException(message)
+
+    private fun fetchWithIndependentDns(url: String): String? {"""),
+            ("private const val FETCH_MAX_RETRIES = 10", "private const val FETCH_MAX_RETRIES = 6"),
+            ("private const val DNS_PROPAGATION_DELAY_MS = 90_000L", "private const val DNS_PROPAGATION_DELAY_MS = 45_000L"),
+            ("private const val TUNNEL_TEST_TIMEOUT_SECONDS = 600L", "private const val TUNNEL_TEST_TIMEOUT_SECONDS = 1000L"),
+        ])
         report["candidate_translation"] = verify_translation(
             resource_map(new / EN), resource_map(new / KO), "candidate Korean including shell settings"
         )
