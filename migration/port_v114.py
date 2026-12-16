@@ -11,6 +11,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from resolutions import resolve
+from shell_protection import apply as apply_shell_protection
 
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = "https://github.com/danielealbano/android-remote-control-mcp.git"
@@ -216,6 +217,11 @@ def main():
                 # Keep the new upstream file unchanged on conflict; do not use partial merges.
                 report["file_conflicts"].append({"path": path, "reason": "three-way merge conflict",
                                                  "hunks": merge.stdout.count(b"<<<<<<< ")})
+        apply_shell_protection(new)
+        report["shell_interlock_overlay"] = "applied"
+        report["candidate_translation"] = verify_translation(
+            resource_map(new / EN), resource_map(new / KO), "candidate Korean including shell settings"
+        )
         git(new, "add", "-A")
         candidate = git(new, "diff", "--cached", "--binary", capture=True).stdout
         (out / "candidate.patch").write_bytes(candidate)
