@@ -32,7 +32,7 @@ class PolicyTest(unittest.TestCase):
             with patch("ci_policy.ROOT", root), patch("ci_policy.prior_file", return_value=""):
                 self.assertFalse(tunnel_changed("previous"))
     def test_new_patch_tunnel_changes_gate_live_checks(self):
-        for name in ("accessibility-control", "navigation-verification", "host-navigation-sync", "portable-regression", "update-install-notification", "privacy-model-migration"):
+        for name in ("accessibility-control", "navigation-verification", "host-navigation-sync", "portable-regression", "update-install-notification", "privacy-model-migration", "model-management-sync"):
             with self.subTest(name=name), TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "patches").mkdir()
@@ -45,6 +45,17 @@ class PolicyTest(unittest.TestCase):
                     self.assertTrue(tunnel_changed("previous"))
                 with patch("ci_policy.ROOT", root), patch("ci_policy.prior_file", side_effect=lambda ref, path: target.read_text(encoding="utf8") if path.endswith(name + ".patch") else ""):
                     self.assertFalse(tunnel_changed("previous"))
+    def test_migration_change_requires_live(self):
+        with TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/"patches").mkdir()
+            (root/"migration").mkdir()
+            for name in ("apply_patch.py","update_access.py"):
+                (root/"patches"/name).write_text("",encoding="utf8")
+            (root/"migration/resolutions.py").write_text("changed",encoding="utf8")
+            with patch("ci_policy.ROOT", root), patch("ci_policy.prior_file", return_value=""):
+                self.assertTrue(tunnel_changed("previous"))
+
     def test_only_production_tunnel_patch_sections_gate(self):
         text="diff --git a/app/src/main/foo/CloudflareTunnelProvider.kt b/app/src/main/foo/CloudflareTunnelProvider.kt\n+change\n"
         text+="diff --git a/app/src/test/CloudflareTunnelIntegrationTest.kt b/app/src/test/CloudflareTunnelIntegrationTest.kt\n+test\n"

@@ -1,5 +1,8 @@
 name: ARC KO release
 on:
+  push:
+    branches: [main]
+    paths: ['migration/port_v114.py']
   workflow_dispatch:
     inputs:
       patch_release:
@@ -105,6 +108,10 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "source_tag=$source_tag" >> "$GITHUB_OUTPUT"
+          # This push trigger is solely for the approved v1.14.0 migration.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$source_tag" != v1.14.0 ]]; then
+            echo 'Unexpected upstream for migration-triggered release'; exit 1
+          fi
           # Only an exact, published release counts as finished. A draft is retained for review.
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | [.tag_name,.draft,.id] | @tsv')
           if [[ "$PATCH_RELEASE" == true && "$RECOVER_DRAFT" != true ]]; then

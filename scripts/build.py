@@ -86,11 +86,16 @@ def main():
     model_management_patch=ROOT/"patches/model-management-sync.patch"
     port_candidate=os.environ.get("ARC_PORT_CANDIDATE")
     port_digest=None
-    if port_candidate:
-        # Development-only candidate. Release requires explicit integration of its provenance.
-        if source_tag!="v1.14.0" or os.environ.get("GITHUB_REF_NAME")!="dev/arc-v1.14.0":
-            raise ValueError("Migration candidate is allowed only on the v1.14 development branch")
-        candidate_dir=Path(port_candidate)
+    if port_candidate and (source_tag!="v1.14.0" or os.environ.get("GITHUB_REF_NAME")!="dev/arc-v1.14.0"):
+        raise ValueError("Supplied migration artifact is allowed only on the v1.14 development branch")
+    if source_tag=="v1.14.0":
+        if port_candidate:
+            candidate_dir=Path(port_candidate)
+        else:
+            # Release stages independently regenerate from the exact pinned source;
+            # no artifact from a development branch is trusted for publication.
+            candidate_dir=work/"port-candidate"
+            run([sys.executable,ROOT/"migration/port_v114.py",candidate_dir])
         candidate=candidate_dir/"candidate.patch"
         report=json.loads((candidate_dir/"report.json").read_text(encoding="utf8"))
         if report.get("clean") is not True or report.get("file_conflicts") or report.get("resource_conflicts"):
@@ -173,9 +178,10 @@ def main():
                 "customCommit":run(["git","rev-parse","HEAD"],ROOT,True).strip(),
                 "customPatchSha256":digest(patch),"ciPatchSha256":digest(ci_patch),"accessibilityPatchSha256":digest(accessibility_patch),"navigationPatchSha256":digest(navigation_patch),"hostNavigationPatchSha256":digest(host_navigation_patch),"portableRegressionPatchSha256":digest(portable_regression_patch),"updateNotificationPatchSha256":digest(update_install_notification_patch),"privacyModelPatchSha256":digest(privacy_model_patch),
                 "versionCode":code,"versionName":version,"package":PACKAGE}
+    provenance["modelManagementPatchSha256"]=digest(model_management_patch)
     if port_digest is not None:
         provenance["migrationCandidateSha256"]=port_digest
-        provenance["modelManagementPatchSha256"]=digest(model_management_patch)
+        provenance["migrationScriptsSha256"]={p.name:digest(p) for p in sorted((ROOT/"migration").glob("*.py"))}
     if mode in ("test","external"):
         scope="required" if mode=="test" else "external"
         if mode=="external":

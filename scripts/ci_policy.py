@@ -43,7 +43,13 @@ def tunnel_changed(previous):
     current = policy.read_text(encoding="utf8") if policy.is_file() else ""
     if prior_file(previous, "patches/apply_localhost.py").rstrip() != current.rstrip():
         return True
-    for name in ("reverse-integration", "ci-tests", "accessibility-control", "navigation-verification", "host-navigation-sync", "portable-regression", "update-install-notification", "privacy-model-migration"):
+    # A changed port resolver can change control or tunnel code without changing a legacy patch.
+    for name in ("port_v114.py", "resolutions.py", "shell_protection.py"):
+        path = f"migration/{name}"
+        current = (ROOT/path).read_text(encoding="utf8") if (ROOT/path).is_file() else ""
+        if prior_file(previous, path).rstrip() != current.rstrip():
+            return True
+    for name in ("reverse-integration", "ci-tests", "accessibility-control", "navigation-verification", "host-navigation-sync", "portable-regression", "update-install-notification", "privacy-model-migration", "model-management-sync"):
         path = f"patches/{name}.patch"
         current = (ROOT/path).read_text(encoding="utf8") if (ROOT/path).is_file() else ""
         if tunnel_sections(prior_file(previous, path)) != tunnel_sections(current):

@@ -21,12 +21,20 @@ def main():
     patches={"customPatchSha256":"reverse-integration.patch", "ciPatchSha256":"ci-tests.patch",
              "accessibilityPatchSha256":"accessibility-control.patch", "navigationPatchSha256":"navigation-verification.patch",
              "hostNavigationPatchSha256":"host-navigation-sync.patch", "portableRegressionPatchSha256":"portable-regression.patch",
-             "updateNotificationPatchSha256":"update-install-notification.patch","privacyModelPatchSha256":"privacy-model-migration.patch"}
+             "updateNotificationPatchSha256":"update-install-notification.patch","privacyModelPatchSha256":"privacy-model-migration.patch",
+             "modelManagementPatchSha256":"model-management-sync.patch"}
     for field, name in patches.items():
         if data.get(field)!=sha(ROOT/"patches"/name):
             raise ValueError("Patch checksum mismatch: "+name)
     fields=("tag","upstreamTag","sourceCommit","upstreamSha256","customCommit",
             *patches,"versionCode","versionName","package")
+    if data.get("upstreamTag")=="v1.14.0":
+        if not re.fullmatch(r"[a-f0-9]{64}",data.get("migrationCandidateSha256","")):
+            raise ValueError("Missing verified v1.14 migration candidate digest")
+        expected_scripts={p.name:sha(p) for p in sorted((ROOT/"migration").glob("*.py"))}
+        if not expected_scripts or data.get("migrationScriptsSha256")!=expected_scripts:
+            raise ValueError("Migration scripts checksum mismatch")
+        fields+=("migrationCandidateSha256","migrationScriptsSha256")
     def verify_receipt(path,scope):
         receipt=json.loads(path.read_text(encoding="utf8"))
         if any(receipt.get(k)!=data.get(k) for k in fields):
