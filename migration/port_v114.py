@@ -249,6 +249,142 @@ def main():
             raise RuntimeError("Unexpected teardown test registration signature")
         teardown_test.write_text(teardown.replace(old_call, "registration.registerAll(any(), any(), any(), any(), any(), any())"), encoding="utf8")
         apply_shell_protection(new)
+        # Keep upstream's 18-language coverage check strict. Custom ARC UI
+        # additions are intentionally English/Korean; other languages fall back
+        # to English only for the exact reviewed set of 67 custom resources.
+        official_en = ET.fromstring(git(new, "show", f"HEAD:{EN}", capture=True).stdout)
+        official_names = {e.get("name") for e in official_en}
+        added_names = {e.get("name") for e in ET.parse(new / EN).getroot()} - official_names
+        allowed_fallback = {
+            "arc_control_active", "arc_control_auth_required", "arc_control_disable",
+            "arc_control_disabling", "arc_control_enable", "arc_control_enabling",
+            "arc_control_inactive", "arc_control_independent", "arc_control_independent_info",
+            "arc_control_label", "arc_control_mode", "arc_control_notification",
+            "arc_control_register_first", "arc_control_relay", "arc_control_relay_info",
+            "arc_control_service_disable", "arc_control_service_enable", "arc_control_start_blocked",
+            "arc_control_stop_first", "arc_registration_account", "arc_registration_code",
+            "arc_registration_info", "arc_registration_pending", "arc_registration_registered",
+            "arc_registration_remove", "arc_registration_removing", "arc_registration_title",
+            "arc_registration_unregistered", "arc_shell_access", "arc_shell_access_description",
+            "arc_shell_access_requirement", "arc_update_download_percent", "arc_update_install_cancelled",
+            "arc_update_install_completed", "arc_update_install_failed", "arc_update_install_status",
+            "arc_update_notification_in_progress", "arc_update_open_confirmation",
+            "arc_update_preparing", "arc_update_preparing_install", "arc_update_verifying",
+            "arc_update_waiting_android", "model_confirm", "model_disable_before_remove",
+            "model_download", "model_local_management", "model_management_failed", "model_remove",
+            "model_remove_confirm", "permission_accessibility_connecting",
+            "permission_accessibility_disconnected", "permission_accessibility_failed",
+            "permission_accessibility_ready", "permission_accessibility_required", "permission_manage",
+            "permission_not_granted", "storage_location_allow_read_label", "storage_location_allow_read_on",
+            "storage_name_dcim", "storage_name_downloads", "storage_name_movies", "storage_name_music",
+            "storage_name_pictures", "storage_name_recordings", "storage_os_access_full",
+            "storage_os_access_owned", "storage_os_access_partial",
+        }
+        if added_names != allowed_fallback:
+            raise RuntimeError(f"Unreviewed custom translation keys: {sorted(added_names ^ allowed_fallback)}")
+        report["custom_english_fallback_keys"] = sorted(allowed_fallback)
+        test_ns = new / "app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp"
+        def test_edit(relative, pairs):
+            p = test_ns / relative
+            content = p.read_text(encoding="utf8")
+            for before, after in pairs:
+                if content.count(before) != 1:
+                    raise RuntimeError(f"v1.14 regression fixture anchor: {relative}: {before}")
+                content = content.replace(before, after, 1)
+            p.write_text(content, encoding="utf8")
+        fallback_lines = "".join(f'                "{name}",\n' for name in sorted(allowed_fallback))
+        test_edit("TranslationsTest.kt", [
+            ("                    TranslationChecks.problems(\n                        source = source,",
+             """                    val translation = TranslationChecks.parse(File(dir, "strings.xml"))
+                    // Keep all upstream entries mandatory, and require every custom entry in Korean.
+                    // Still validate any supplied custom translation in another language.
+                    val expected = if (sourceSet == SourceSet.MAIN && dir.name != "values-ko") {
+                        source.filterKeys { it !in ARC_ENGLISH_FALLBACK || it in translation }
+                    } else {
+                        source
+                    }
+                    TranslationChecks.problems(
+                        source = expected,"""),
+            ('translation = TranslationChecks.parse(File(dir, "strings.xml")),', "translation = translation,"),
+            ("    private companion object {\n", "    private companion object {\n"
+             "        val ARC_ENGLISH_FALLBACK = setOf(\n" + fallback_lines + "        )\n\n"),
+        ])
+        # The app deliberately replaces the old generic permission message
+        # with the actual accessibility connection state. Preserve the
+        # scroll-warning and exception-class assertions in the upstream test.
+        test_edit("mcp/tools/NodeScreenshotSessionTest.kt", [
+            ('            val unavailable = "Accessibility service not enabled or not ready"',
+             '            val unavailable = com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService.unavailableReason()'),
+        ])
+        # Real Android preferences are not present in local JVM stubs. Keep
+        # production's local control veto; mock its explicit decisions in the
+        # server lifecycle tests instead of changing runtime authorization.
+        control_fixture = """        mockkObject(ControlPreferences)
+        every { ControlPreferences.readMode(any()) } returns ControlMode.INDEPENDENT
+        every { ControlPreferences.setAllowed(any(), any()) } returns true
+        every { ControlPreferences.restartAllowed(any(), any()) } returns false
+"""
+        test_edit("services/mcp/McpServerServiceLanguageTest.kt", [
+            ("import io.mockk.mockkConstructor\n", "import io.mockk.mockkConstructor\nimport io.mockk.mockkObject\n"),
+            ("    fun setUp() {\n", "    fun setUp() {\n" + control_fixture),
+            ("""        val service = spyk(service())
+        val configuration = configurationIn("en-US")
+        val resources = mockk<Resources> { every { this@mockk.configuration } returns configuration }
+        every { service.resources } returns resources
+        coEvery { service["startServer"]() } returns Unit
+
+        service.onStartCommand(intent(McpServerService.ACTION_START), 0, 1)
+        assertTrue(service.notificationLanguages.isRegistered)
+
+        service.onStartCommand(intent(McpServerService.ACTION_STOP), 0, 2)
+        assertFalse(service.notificationLanguages.isRegistered)
+
+        service.onStartCommand(intent(McpServerService.ACTION_START), 0, 3)
+        assertTrue(service.notificationLanguages.isRegistered)""",
+             """        val configuration = configurationIn("en-US")
+        val resources = mockk<Resources> { every { this@mockk.configuration } returns configuration }
+        fun newService(): McpServerService = spyk(service()).also {
+            every { it.resources } returns resources
+            coEvery { it["startServer"](any<ControlSession>()) } returns Unit
+        }
+
+        val first = newService()
+        try {
+            first.onStartCommand(intent(McpServerService.ACTION_ENABLE_LOCAL), 0, 1)
+            assertTrue(first.notificationLanguages.isRegistered)
+            first.onStartCommand(intent(McpServerService.ACTION_STOP), 0, 2)
+            assertFalse(first.notificationLanguages.isRegistered)
+            first.onStartCommand(intent(McpServerService.ACTION_START), 0, 3)
+            assertFalse(first.notificationLanguages.isRegistered)
+        } finally {
+            first.onDestroy()
+        }
+
+        // A stopped Android Service instance cannot be reused to bypass the local stop veto.
+        val restarted = newService()
+        try {
+            restarted.onStartCommand(intent(McpServerService.ACTION_ENABLE_LOCAL), 0, 4)
+            assertTrue(restarted.notificationLanguages.isRegistered)
+        } finally {
+            restarted.onDestroy()
+        }"""),
+        ])
+        test_edit("services/mcp/McpServerServiceTeardownTest.kt", [
+            ("    fun setUp() {\n", "    fun setUp() {\n" + control_fixture),
+            ('        val start = mockk<Intent> { every { action } returns McpServerService.ACTION_START }\n\n        try {',
+             '        val start = mockk<Intent> { every { action } returns McpServerService.ACTION_ENABLE_LOCAL }\n\n        try {'),
+            ('        val start = mockk<Intent> { every { action } returns McpServerService.ACTION_START }\n        service.onStartCommand',
+             '        val start = mockk<Intent> { every { action } returns McpServerService.ACTION_ENABLE_LOCAL }\n        service.onStartCommand'),
+        ])
+        # Keep a failed precondition from leaving a blocked coroutine behind.
+        test_edit("services/mcp/McpServerServiceTeardownTest.kt", [
+            ("        assertTrue(busy.await(START_TIMEOUT_MS, TimeUnit.MILLISECONDS))",
+             """        if (!busy.await(START_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            goOn.countDown()
+            service.onDestroy()
+            assertTrue(false, "Start did not reach the listener validation")
+        }"""),
+        ])
         report["shell_interlock_overlay"] = "applied"
         report["candidate_translation"] = verify_translation(
             resource_map(new / EN), resource_map(new / KO), "candidate Korean including shell settings"
