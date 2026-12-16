@@ -1,17 +1,20 @@
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
-index da86e95..172ec6e 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManager.kt
-@@ -74,6 +74,70 @@ class PrivacyModeManager
+@@ -73,47 +73,117 @@
+ 
          suspend fun isModelReady(): Boolean = withContext(ioDispatcher) { store.isReady() }
  
++        suspend fun modelFilesState(): Pair<Boolean, Long> =
++            withContext(ioDispatcher) { store.isReady() to store.cachedBytes() }
++
          private val readinessMutex = Mutex()
 +        private val modelOperation = Mutex()
 +        private val mutableManagingModel = MutableStateFlow(false)
 +        val managingModel = mutableManagingModel.asStateFlow()
 +        private val mutableManagementFailed = MutableStateFlow(false)
 +        val managementFailed = mutableManagementFailed.asStateFlow()
-+
+ 
 +        fun manageModelInBackground(remove: Boolean) {
 +            managerScope.launch {
 +                modelOperation.withLock {
@@ -24,7 +27,7 @@ index da86e95..172ec6e 100644
 +                                runner.close()
 +                                store.removeCurrentAssets()
 +                                mutableStatus.value = PrivacyModeStatus.Disabled
-+                            } else {
++                            } else if (!store.isReady()) {
 +                                downloader.download().getOrThrow()
 +                            }
 +                        }
@@ -70,10 +73,43 @@ index da86e95..172ec6e 100644
 +                    }
 +                }
 +        }
- 
++
          suspend fun selfCheck(): PrivacyModeStatus = readinessMutex.withLock { checkAndMigrate() }
  
-@@ -114,6 +178,9 @@ class PrivacyModeManager
+         private suspend fun checkAndMigrate(): PrivacyModeStatus =
+             withContext(ioDispatcher) {
+                 var config = currentConfig()
+                 val migrating = config.enabled && config.modelRequired() && store.hasLegacyAssets()
+                 if (migrating && !store.isReady()) {
+                     mutableStatus.value = PrivacyModeStatus.Unavailable("privacy model update in progress")
+                     val downloaded = downloader.download()
+                     if (downloaded.isFailure) {
+                         val failed = PrivacyModeStatus.Unavailable("privacy model update failed; previous model retained")
+                         mutableStatus.value = failed
+                         return@withContext failed
+                     }
+                     config = currentConfig()
+                 }
+                 val status =
+                     when {
+                         !config.enabled -> PrivacyModeStatus.Disabled
+                         !config.modelRequired() -> PrivacyModeStatus.ReadyDeterministicOnly
+                         !store.isReady() -> PrivacyModeStatus.Unavailable("detection model not downloaded")
+                         runner.warmUp().isSuccess -> PrivacyModeStatus.Ready
+                         else -> PrivacyModeStatus.Unavailable("detection model failed to load")
+                     }
+                 mutableStatus.value = status
+                 if (migrating && status is PrivacyModeStatus.Ready) {
+                     try {
+                         benchmark()
+                         store.removeLegacyAssetsAfterActivation()
+                     } catch (e: CancellationException) {
+                         throw e
+                     } catch (_: Exception) {
+                         // New model is usable; retain old assets for retry on next startup.
+                     }
+                 }
+                 status
              }
  
          suspend fun enableWithDownload(): Result<PrivacyModeStatus> =
@@ -179,20 +215,47 @@ index 211ecba..3a2cba4 100644
                      coroutineScope.launch {
                          val message = privacyStatusLogMessage(privacyModeManager.selfCheck())
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PrivacySettingsScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PrivacySettingsScreen.kt
-index 2617ceb..0d5e6c7 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PrivacySettingsScreen.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PrivacySettingsScreen.kt
-@@ -28,6 +28,9 @@ import androidx.compose.material3.TopAppBar
+@@ -28,385 +28,382 @@
  import androidx.compose.material3.minimumInteractiveComponentSize
  import androidx.compose.runtime.Composable
  import androidx.compose.runtime.getValue
++import androidx.compose.runtime.LaunchedEffect
 +import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.produceState
 +import androidx.compose.runtime.remember
 +import androidx.compose.runtime.setValue
  import androidx.compose.ui.Alignment
  import androidx.compose.ui.Modifier
  import androidx.compose.ui.res.stringResource
-@@ -60,7 +63,27 @@ fun PrivacySettingsScreen(
+ import androidx.compose.ui.semantics.Role
+ import androidx.compose.ui.unit.dp
+ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.danielealbano.androidremotecontrolmcp.R
+ import com.danielealbano.androidremotecontrolmcp.data.model.PlaceholderFormat
+ import com.danielealbano.androidremotecontrolmcp.data.model.RedactionMode
+ import com.danielealbano.androidremotecontrolmcp.privacy.PiiCategory
+ import com.danielealbano.androidremotecontrolmcp.privacy.PrivacyModeStatus
+ import com.danielealbano.androidremotecontrolmcp.privacy.model.DownloadState
+ import com.danielealbano.androidremotecontrolmcp.ui.components.TopBarBackButton
+ import com.danielealbano.androidremotecontrolmcp.ui.components.TopBarTitle
+ import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.PrivacyViewModel
++import kotlinx.coroutines.CancellationException
+ 
+ @OptIn(ExperimentalMaterial3Api::class)
+ @Composable
+ fun PrivacySettingsScreen(
+     onBack: () -> Unit,
+     modifier: Modifier = Modifier,
+     viewModel: PrivacyViewModel = hiltViewModel(),
+ ) {
+     val config by viewModel.privacyConfig.collectAsStateWithLifecycle()
+     val status by viewModel.privacyStatus.collectAsStateWithLifecycle()
+     val downloadState by viewModel.privacyDownloadState.collectAsStateWithLifecycle()
+     val benchmarkEstimate by viewModel.privacyBenchmarkEstimate.collectAsStateWithLifecycle()
+     val consentRequired by viewModel.consentRequired.collectAsStateWithLifecycle()
      val enableInProgress by viewModel.privacyEnableInProgress.collectAsStateWithLifecycle()
      val benchmarkRunning by viewModel.privacyBenchmarkRunning.collectAsStateWithLifecycle()
  
@@ -201,8 +264,22 @@ index 2617ceb..0d5e6c7 100644
 +    val managementFailed by viewModel.managementFailed.collectAsStateWithLifecycle()
 +    var confirmModelAction by remember { mutableStateOf<String?>(null) }
 +    val downloadInProgress = downloadState is DownloadState.Downloading || downloadState is DownloadState.Verifying || managingModel
+ 
++    val modelFiles by produceState<Pair<Boolean, Long>?>(null, managingModel, downloadState, enableInProgress, status) {
++        value = null
++        try {
++            value = viewModel.modelFilesState()
++        } catch (e: CancellationException) {
++            throw e
++        } catch (_: Exception) {
++            value = null
++        }
++    }
++    LaunchedEffect(modelFiles) {
++        if (modelFiles?.first == true && confirmModelAction == "download") confirmModelAction = null
++    }
 +
-+    confirmModelAction?.let { action ->
++    confirmModelAction?.takeIf { it != "download" || modelFiles?.first == false }?.let { action ->
 +        AlertDialog(
 +            onDismissRequest = { confirmModelAction = null },
 +            title = { Text(stringResource(if (action == "remove") R.string.model_remove else R.string.model_download)) },
@@ -218,21 +295,94 @@ index 2617ceb..0d5e6c7 100644
 +            },
 +        )
 +    }
- 
++
      if (consentRequired) {
          AlertDialog(
-@@ -141,6 +164,20 @@ fun PrivacySettingsScreen(
+             onDismissRequest = { viewModel.cancelConsent() },
+             title = { Text(stringResource(R.string.privacy_consent_title)) },
+             text = { Text(stringResource(R.string.privacy_consent_message)) },
+             confirmButton = {
+                 TextButton(onClick = { viewModel.confirmDownloadAndEnable() }) {
+                     Text(stringResource(R.string.privacy_consent_confirm))
+                 }
+             },
+             dismissButton = {
+                 TextButton(onClick = { viewModel.cancelConsent() }) {
+                     Text(stringResource(R.string.privacy_consent_cancel))
+                 }
+             },
+         )
+     }
+ 
+     Column(modifier = modifier.fillMaxSize()) {
+         TopAppBar(
+             title = { TopBarTitle(stringResource(R.string.settings_privacy_title)) },
+             navigationIcon = { TopBarBackButton(onClick = onBack) },
+             windowInsets = WindowInsets(0),
+         )
+         Column(
+             modifier =
+                 Modifier
+                     .weight(1f)
+                     .verticalScroll(rememberScrollState())
+                     .padding(16.dp),
+         ) {
+             // 1. Master enable toggle
+             Row(
+                 modifier =
+                     Modifier.fillMaxWidth().toggleable(
+                         value = config.enabled,
+                         enabled = !downloadInProgress && !enableInProgress,
+                         role = Role.Switch,
+                         onValueChange = { requested ->
+                             if (requested) {
+                                 viewModel.requestEnablePrivacyMode()
+                             } else {
+                                 viewModel.disablePrivacyMode()
+                             }
+                         },
+                     ),
+                 verticalAlignment = Alignment.CenterVertically,
+             ) {
+                 Text(
+                     text = stringResource(R.string.privacy_enable_label),
+                     style = MaterialTheme.typography.bodyLarge,
+                     modifier = Modifier.weight(1f),
+                 )
+                 Switch(
+                     checked = config.enabled,
+                     onCheckedChange = null,
+                     // Disabled through the WHOLE enable window (request -> download -> warm-up), not
+                     // just while DownloadState reports progress; stays usable during the benchmark,
+                     // which finishes and stores its result even if Privacy Mode is toggled off.
+                     enabled = !downloadInProgress && !enableInProgress,
+                     modifier = Modifier.minimumInteractiveComponentSize(),
+                 )
+             }
+ 
+             Spacer(Modifier.height(8.dp))
+ 
+-            if (config.enabled) ProtectedAppPicker()
+-
+             // 2. Status + download / warm-up / benchmark progress
+             PrivacyProgressSection(
+                 status = status,
+                 downloadState = downloadState,
+                 enableInProgress = enableInProgress,
+                 benchmarkRunning = benchmarkRunning,
+                 benchmarkEstimate = benchmarkEstimate,
+             )
  
              Spacer(Modifier.height(16.dp))
  
 +            Text(stringResource(R.string.model_local_management), style = MaterialTheme.typography.titleSmall)
 +            Row {
 +                TextButton(
-+                    enabled = !downloadInProgress && !enableInProgress && !benchmarkRunning,
++                    enabled = modelFiles?.first == false && !downloadInProgress && !enableInProgress && !benchmarkRunning,
 +                    onClick = { confirmModelAction = "download" },
 +                ) { Text(stringResource(R.string.model_download)) }
 +                TextButton(
-+                    enabled = !config.enabled && !downloadInProgress && !enableInProgress && !benchmarkRunning,
++                    enabled = (modelFiles?.second ?: 0L) > 0L && !config.enabled && !downloadInProgress && !enableInProgress && !benchmarkRunning,
 +                    onClick = { confirmModelAction = "remove" },
 +                ) { Text(stringResource(R.string.model_remove)) }
 +            }
@@ -242,16 +392,283 @@ index 2617ceb..0d5e6c7 100644
              // 4. Protected categories
              Text(
                  text = stringResource(R.string.privacy_categories_header),
+                 style = MaterialTheme.typography.titleSmall,
+             )
+             PiiCategory.entries.forEach { category ->
+                 Row(
+                     modifier =
+                         Modifier
+                             .fillMaxWidth()
+                             .toggleable(
+                                 value = config.isCategoryEnabled(category),
+                                 enabled = config.enabled && !downloadInProgress && !enableInProgress,
+                                 role = Role.Switch,
+                                 onValueChange = { viewModel.updatePrivacyCategoryEnabled(category, it) },
+                             ).padding(vertical = 4.dp),
+                     verticalAlignment = Alignment.CenterVertically,
+                 ) {
+                     Text(
+                         text = stringResource(categoryLabel(category)),
+                         style = MaterialTheme.typography.bodyLarge,
+                         modifier = Modifier.weight(1f),
+                     )
+                     Switch(
+                         checked = config.isCategoryEnabled(category),
+                         onCheckedChange = null,
+                         // Categories are only editable while Privacy Mode is ON and not mid-enable:
+                         // toggling them while disabled or during the download would silently change
+                         // what gets protected once the mode comes up.
+                         enabled = config.enabled && !downloadInProgress && !enableInProgress,
+                         modifier = Modifier.minimumInteractiveComponentSize(),
+                     )
+                 }
+             }
+ 
+             Spacer(Modifier.height(16.dp))
+ 
+             // 5. Redaction style + placeholder format
+             Text(
+                 text = stringResource(R.string.privacy_mode_header),
+                 style = MaterialTheme.typography.titleSmall,
+             )
+             Column(Modifier.selectableGroup()) {
+                 RedactionModeOption(
+                     label = stringResource(R.string.privacy_mode_pseudonymize),
+                     selected = config.redactionMode == RedactionMode.PSEUDONYMIZE,
+                     onSelect = { viewModel.updatePrivacyRedactionMode(RedactionMode.PSEUDONYMIZE) },
+                 )
+                 RedactionModeOption(
+                     label = stringResource(R.string.privacy_mode_redact),
+                     selected = config.redactionMode == RedactionMode.REDACT,
+                     onSelect = { viewModel.updatePrivacyRedactionMode(RedactionMode.REDACT) },
+                 )
+             }
+ 
+             AnimatedVisibility(visible = config.redactionMode == RedactionMode.PSEUDONYMIZE) {
+                 Column {
+                     Spacer(Modifier.height(8.dp))
+                     Text(
+                         text = stringResource(R.string.privacy_format_header),
+                         style = MaterialTheme.typography.titleSmall,
+                     )
+                     Column(Modifier.selectableGroup()) {
+                         RedactionModeOption(
+                             label = stringResource(R.string.privacy_format_hashed),
+                             selected = config.placeholderFormat == PlaceholderFormat.HASHED,
+                             onSelect = { viewModel.updatePrivacyPlaceholderFormat(PlaceholderFormat.HASHED) },
+                         )
+                         RedactionModeOption(
+                             label = stringResource(R.string.privacy_format_numbered),
+                             selected = config.placeholderFormat == PlaceholderFormat.NUMBERED,
+                             onSelect = { viewModel.updatePrivacyPlaceholderFormat(PlaceholderFormat.NUMBERED) },
+                         )
+                     }
+                 }
+             }
+ 
+             Spacer(Modifier.height(16.dp))
+ 
+             // 6. Disclaimer
+             Text(
+                 text = stringResource(R.string.privacy_disclaimer),
+                 style = MaterialTheme.typography.bodySmall,
+             )
+ 
+-            Spacer(Modifier.height(16.dp))
+-
+-            // 7. Measured detection rates
+-            DetectionRatesSection()
+         }
+     }
+ }
+ 
+ @Composable
+-private fun DetectionRatesSection() {
+-    Text(
+-        text = stringResource(R.string.privacy_detection_rates_header),
+-        style = MaterialTheme.typography.titleSmall,
+-    )
+-    Spacer(Modifier.height(8.dp))
+-    PiiCategory.entries
+-        .map { category -> category to stringResource(categoryLabel(category)) }
+-        .sortedBy { (_, label) -> label }
+-        .forEach { (category, label) ->
+-            Row(
+-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+-                verticalAlignment = Alignment.CenterVertically,
+-            ) {
+-                Text(
+-                    text = label,
+-                    style = MaterialTheme.typography.bodyMedium,
+-                    modifier = Modifier.weight(1f),
+-                )
+-                Text(
+-                    text = MEASURED_DETECTION_RATES.getValue(category),
+-                    style = MaterialTheme.typography.bodyMedium,
+-                )
+-            }
+-        }
+-    Spacer(Modifier.height(8.dp))
+-    Text(
+-        text = stringResource(R.string.privacy_detection_rates_caption),
+-        style = MaterialTheme.typography.bodySmall,
+-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+-    )
+-}
+-
+-@Composable
+ private fun PrivacyProgressSection(
+     status: PrivacyModeStatus,
+     downloadState: DownloadState,
+     enableInProgress: Boolean,
+     benchmarkRunning: Boolean,
+     benchmarkEstimate: Double?,
+ ) {
+     Text(
+         text = statusText(status),
+         style = MaterialTheme.typography.bodyMedium,
+     )
+     when (downloadState) {
+         is DownloadState.Downloading -> {
+             Spacer(Modifier.height(8.dp))
+             LinearProgressIndicator(
+                 progress = { downloadState.progressPercent / PERCENT_DIVISOR },
+                 modifier = Modifier.fillMaxWidth(),
+             )
+             Text(
+                 text = stringResource(R.string.privacy_download_progress, downloadState.progressPercent),
+                 style = MaterialTheme.typography.bodySmall,
+             )
+         }
+ 
+         is DownloadState.Verifying -> {
+             Spacer(Modifier.height(8.dp))
+             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+             Text(
+                 text = stringResource(R.string.privacy_download_verifying),
+                 style = MaterialTheme.typography.bodySmall,
+             )
+         }
+ 
+         is DownloadState.Failed -> {
+             Text(
+                 text = stringResource(R.string.privacy_download_failed, downloadState.reason),
+                 style = MaterialTheme.typography.bodySmall,
+                 color = MaterialTheme.colorScheme.error,
+             )
+         }
+ 
+         else -> {
+             // Instant feedback for the enable phases DownloadState cannot see: the 1-2 s of
+             // connection setup before Downloading fires (Idle) and the model warm-up after the
+             // download (Completed).
+             if (enableInProgress) {
+                 Spacer(Modifier.height(8.dp))
+                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                 Text(
+                     text = stringResource(R.string.privacy_enable_preparing),
+                     style = MaterialTheme.typography.bodySmall,
+                 )
+             }
+         }
+     }
+ 
+     if (benchmarkRunning) {
+         Spacer(Modifier.height(8.dp))
+         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+         Text(
+             text = stringResource(R.string.privacy_benchmark_running),
+             style = MaterialTheme.typography.bodySmall,
+         )
+     }
+     benchmarkEstimate?.let { estimate ->
+         Spacer(Modifier.height(8.dp))
+         Text(
+             text =
+                 stringResource(
+                     R.string.privacy_benchmark_estimate,
+                     formatEstimate(estimate),
+                 ),
+             style = MaterialTheme.typography.bodySmall,
+         )
+     }
+ }
+ 
+ @Composable
+ private fun RedactionModeOption(
+     label: String,
+     selected: Boolean,
+     onSelect: () -> Unit,
+ ) {
+     Row(
+         modifier =
+             Modifier
+                 .fillMaxWidth()
+                 .selectable(selected = selected, onClick = onSelect, role = Role.RadioButton)
+                 .padding(vertical = 4.dp),
+         verticalAlignment = Alignment.CenterVertically,
+     ) {
+         RadioButton(selected = selected, onClick = null)
+         Spacer(Modifier.height(0.dp))
+         Text(
+             text = label,
+             style = MaterialTheme.typography.bodyLarge,
+             modifier = Modifier.padding(start = 8.dp),
+         )
+     }
+ }
+ 
+ @Composable
+ private fun statusText(status: PrivacyModeStatus): String =
+     when (status) {
+         is PrivacyModeStatus.Ready -> stringResource(R.string.privacy_status_ready)
+         is PrivacyModeStatus.ReadyDeterministicOnly -> stringResource(R.string.privacy_status_deterministic)
+         is PrivacyModeStatus.Unavailable -> stringResource(R.string.privacy_status_unavailable, status.reason)
+         is PrivacyModeStatus.Disabled -> stringResource(R.string.privacy_status_disabled)
+     }
+ 
+ private fun categoryLabel(category: PiiCategory): Int =
+     when (category) {
+         PiiCategory.CREDENTIALS -> R.string.privacy_category_credentials
+         PiiCategory.CARDS_AND_IBAN -> R.string.privacy_category_cards_iban
+         PiiCategory.EMAILS -> R.string.privacy_category_emails
+         PiiCategory.PHONE_NUMBERS -> R.string.privacy_category_phones
+         PiiCategory.NAMES -> R.string.privacy_category_names
+         PiiCategory.ADDRESSES -> R.string.privacy_category_addresses
+         PiiCategory.NATIONAL_IDS -> R.string.privacy_category_national_ids
+     }
+ 
+ private fun formatEstimate(estimate: Double): String = "%.1f".format(estimate)
+ 
+ private const val PERCENT_DIVISOR = 100f
+-
+-/**
+- * Per-category share of PII items detected by the FULL production pipeline, measured with
+- * `make privacy-benchmark` on the UI-shaped corpus B (ui-synthetic, seed 20260803, run 2026-08-03).
+- * ABSOLUTE RULE (see CLAUDE.md "Privacy detection effectiveness table"): whenever ANY privacy
+- * detection logic changes, the benchmark MUST be re-run and these values updated from report.md.
+- */
+-private val MEASURED_DETECTION_RATES: Map<PiiCategory, String> =
+-    mapOf(
+-        PiiCategory.CREDENTIALS to "90.9%",
+-        PiiCategory.CARDS_AND_IBAN to "75.3%",
+-        PiiCategory.EMAILS to "100.0%",
+-        PiiCategory.PHONE_NUMBERS to "84.4%",
+-        PiiCategory.NAMES to "0.8%",
+-        PiiCategory.ADDRESSES to "77.9%",
+-        PiiCategory.NATIONAL_IDS to "93.0%",
+-    )
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModel.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModel.kt
-index 83a3cfb..7cb080c 100644
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModel.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModel.kt
-@@ -91,6 +91,12 @@ class PrivacyViewModel
+@@ -91,6 +91,14 @@
              mutableConsentRequired.value = false
          }
  
 +        val managingModel = privacyModeManager.managingModel
 +        val managementFailed = privacyModeManager.managementFailed
++
++        suspend fun modelFilesState(): Pair<Boolean, Long> = privacyModeManager.modelFilesState()
 +
 +        fun downloadModel() = privacyModeManager.manageModelInBackground(remove = false)
 +        fun removeModel() = privacyModeManager.manageModelInBackground(remove = true)
@@ -365,3 +782,807 @@ index ea624d9..742898b 100644
      @Test
      fun `migration preserves old files until new profile ready and preserves unknown files`() {
          seedBothFilesAtExpectedSizes()
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt
+@@ -128,6 +128,10 @@
+ 
+             Spacer(modifier = Modifier.height(16.dp))
+ 
++            Text("앱 보안", style = MaterialTheme.typography.titleMedium)
++            ProtectedAppPicker()
++            Spacer(modifier = Modifier.height(16.dp))
++
+             // ---- Required if you use a feature ----
+             PermissionSectionHeader(
+                 title = stringResource(R.string.permission_section_required_if_title),
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt
+@@ -45,7 +45,7 @@
+         title = { Text("보호할 앱") },
+         text = {
+             Column {
+-                Text("개인정보 보호 모드에서 선택한 앱이나 ARC가 화면에 보이면 원격 조작과 조회를 차단합니다. 하나 이상 선택하면 알림, 앱 목록, 클립보드 읽기와 이전 화면의 다음 페이지도 차단됩니다.")
++                Text("선택한 앱의 원격 조작과 조회를 개인정보 보호 모드와 관계없이 차단합니다. 보호 설정 변경을 막기 위해 ARC 화면도 보호합니다. 앱 출처를 확인할 수 없는 알림·클립보드 및 이전 화면 데이터는 안전을 위해 제한됩니다.")
+                 if (error) Text("설정을 저장하지 못했습니다.", color = MaterialTheme.colorScheme.error)
+                 if (entries == null) LinearProgressIndicator()
+                 LazyColumn(Modifier.heightIn(max = 320.dp)) {
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt
+@@ -40,7 +40,7 @@
+         cachedPage: Boolean,
+     ): Boolean {
+         if (blocked.isEmpty()) return false
+-        if (tool.startsWith("notification_") || tool == "get_clipboard" || tool == "list_apps" || cachedPage) return true
++        if (tool.startsWith("notification_") || tool == "get_clipboard" || cachedPage) return true
+         if (target != null && target in blocked) return true
+         return packages.isEmpty() || packages.any { it.isNullOrBlank() || it in blocked }
+     }
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
+@@ -12,196 +12,201 @@
+ import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
+ import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
+ import io.modelcontextprotocol.kotlin.sdk.types.RequestId
++import io.modelcontextprotocol.kotlin.sdk.types.ImageContent
+ import io.modelcontextprotocol.kotlin.sdk.types.TextContent
+ import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineStart
+ import kotlinx.coroutines.async
+ import kotlinx.coroutines.currentCoroutineContext
+ import kotlinx.coroutines.isActive
+ import kotlinx.coroutines.job
+ import kotlinx.coroutines.supervisorScope
+ import kotlinx.coroutines.withContext
+ import java.util.concurrent.atomic.AtomicInteger
+ 
+ private const val NANOS_PER_MILLI = 1_000_000L
+ private const val FAILED_MARKER = "failed"
+ private const val CANCELLED_MARKER = "cancelled"
+ 
+ // The states of a call in cancellableToolHandler: its tool runs, ended without a client cancellation (returned,
+ // failed, or its request was cancelled), or was cancelled by the client
+ private const val RUNNING = 0
+ private const val ENDED = 1
+ private const val CANCELLED_BY_CLIENT = 2
+ 
+ /** The text of the answer to a call the client cancelled with `notifications/cancelled` (the client ignores it). */
+ internal const val CANCELLED_BY_CLIENT_MESSAGE = "The client cancelled this tool call"
+ 
+ /** The one answer to a call the client cancelled; [loggedToolHandler] recognizes it by identity. */
+ internal val CANCELLED_BY_CLIENT_RESULT =
+     CallToolResult(content = listOf(TextContent(text = CANCELLED_BY_CLIENT_MESSAGE)), isError = true)
+ 
+ /**
+  * Runs [handler] so that a `notifications/cancelled` naming this call cancels it: while it runs, the call is tracked in
+  * [inFlightToolCalls] by its [McpCaller] and request id. A call cancelled that way is answered with
+  * [CANCELLED_BY_CLIENT_RESULT], so its request still gets an answer, whatever the tool made of the cancellation (many
+  * tools turn any exception into an error of their own); a cancellation arriving once the tool has ended changes
+  * nothing. A failure without such a cancellation propagates unchanged, and when the request itself is cancelled (the
+  * client closed the connection, or the server stops) the cancellation propagates. Without a caller or request id
+  * (outside the MCP transport) [handler] just runs. [currentRequestId] reads the JSON-RPC id of the request being
+  * handled, which the SDK puts in the coroutine context.
+  */
+ internal fun cancellableToolHandler(
+     inFlightToolCalls: InFlightToolCalls,
+     currentRequestId: suspend () -> RequestId? = { currentRequestHandlerExtra()?.requestId },
+     handler: suspend (CallToolRequest) -> CallToolResult,
+ ): suspend (CallToolRequest) -> CallToolResult =
+     { request ->
+         val caller = currentCoroutineContext()[McpCaller]
+         val requestId = currentRequestId()
+         if (caller == null || requestId == null) {
+             handler(request)
+         } else {
+             // A supervisor scope, so the tool's failure stays in its Deferred instead of failing the scope
+             supervisorScope {
+                 val state = AtomicInteger(RUNNING)
+                 // Undispatched: the child tracks the call and starts the tool at once in this thread, as the tool ran
+                 // before, with no dispatch delay in which a cancellation could miss it
+                 val call =
+                     async(start = CoroutineStart.UNDISPATCHED) {
+                         val self = currentCoroutineContext().job
+                         val untrack =
+                             inFlightToolCalls.track(caller.id, requestId) { reason ->
+                                 // Only a running tool is cancelled: one that already ended, or was already
+                                 // cancelled by the client, keeps its outcome
+                                 val cancelling = state.compareAndSet(RUNNING, CANCELLED_BY_CLIENT)
+                                 if (cancelling) {
+                                     val because = reason ?: "no reason"
+                                     self.cancel(CancellationException("Cancelled by the client: $because"))
+                                 }
+                                 cancelling
+                             }
+                         try {
+                             handler(request)
+                         } finally {
+                             state.compareAndSet(RUNNING, ENDED)
+                             untrack()
+                         }
+                     }
+                 // Throws only when the request itself is cancelled, letting that through
+                 call.join()
+                 if (state.get() == CANCELLED_BY_CLIENT) CANCELLED_BY_CLIENT_RESULT else call.await()
+             }
+         }
+     }
+ 
+ /**
+  * Wraps a tool handler so every invocation records a TOOL_CALL server-log entry: un-prefixed tool
+  * name + duration, plus the constant NON-SENSITIVE [FAILED_MARKER] on failure (isError result or
+  * thrown exception) or [CANCELLED_MARKER] when the invocation was cancelled: its request was (its
+  * coroutine is no longer active in the finally block), or the client cancelled the call (the
+  * answer is [CANCELLED_BY_CLIENT_RESULT]). Parameters and free-form error text are NEVER logged
+  * (tool errors can echo device-derived data such as URLs). try/finally keeps the wrapper fully
+  * transparent — NO exception is caught (and no linting suppression is needed).
+  */
+ internal fun loggedToolHandler(
+     serverLog: ServerLogRepository,
+     toolName: String,
+     toolCallIndicator: ToolCallIndicator = ToolCallIndicator.NONE,
+     handler: suspend (CallToolRequest) -> CallToolResult,
+ ): suspend (CallToolRequest) -> CallToolResult =
+     { request ->
+         val startNs = System.nanoTime()
+         var completed: CallToolResult? = null
+         runCatching { toolCallIndicator.onToolCallStarted(toolName) }
+         try {
+             val result = handler(request)
+             completed = result
+             result
+         } finally {
+             runCatching { toolCallIndicator.onToolCallFinished(toolName) }
+             val result = completed
+             serverLog.log(
+                 type = ServerLogEntry.Type.TOOL_CALL,
+                 message =
+                     when {
+                         !currentCoroutineContext().isActive || result === CANCELLED_BY_CLIENT_RESULT -> CANCELLED_MARKER
+                         result == null || result.isError == true -> FAILED_MARKER
+                         else -> ""
+                     },
+                 toolName = toolName,
+                 durationMs = (System.nanoTime() - startNs) / NANOS_PER_MILLI,
+             )
+         }
+     }
+ 
+ /**
+  * Registers tools on [server], wrapping every handler with per-call TOOL_CALL logging and inside it cancellation
+  * through [inFlightToolCalls], which MUST be the instance the MCP transport cancels from: the log entry is decided
+  * from the call's answer, so a cancelled call is logged as cancelled, however it was cancelled.
+  * [currentRequestId] reads the JSON-RPC id of the request being handled (see [cancellableToolHandler]).
+  * A class method is used instead of a `Server` extension so the registration signature stays
+  * within detekt's default `LongParameterList` function cap (5): `addTool` below has exactly 5
+  * value parameters, and swapping `server` → `registrar` keeps every `registerXxxTools` function
+  * at its current parameter count.
+  */
+ class LoggedToolRegistrar internal constructor(
+     private val server: Server?,
+     private val serverLog: ServerLogRepository,
+     private val toolCallIndicator: ToolCallIndicator,
+     private val inFlightToolCalls: InFlightToolCalls,
+     private val controlSession: ControlSession? = null,
+     private val currentRequestId: suspend () -> RequestId?,
+ ) {
+     constructor(
+         server: Server?,
+         serverLog: ServerLogRepository,
+         toolCallIndicator: ToolCallIndicator = ToolCallIndicator.NONE,
+         inFlightToolCalls: InFlightToolCalls,
+         controlSession: ControlSession? = null,
+     ) : this(server, serverLog, toolCallIndicator, inFlightToolCalls, controlSession, { currentRequestHandlerExtra()?.requestId })
+ 
+     internal var privacyEnabled: suspend () -> Boolean = { false }
+ 
+     private val directHandlers = mutableMapOf<String, suspend (CallToolRequest) -> CallToolResult>()
+ 
+     internal fun hasDirectHandler(name: String): Boolean {
+         requireNotNull(controlSession).checkOpen()
+         return directHandlers.containsKey(name)
+     }
+ 
+     /** Relay can only invoke handlers registered by the same permission-filtered registration pass. */
+     suspend fun invokeDirect(request: CallToolRequest): CallToolResult {
+         val session = requireNotNull(controlSession)
+         session.checkOpen()
+         val handler = directHandlers[request.name]
+             ?: throw McpToolException.PermissionDenied("Tool is unavailable or disabled")
+         return handler(request)
+     }
+ 
+     /**
+      * [Server.addTool] with per-call TOOL_CALL logging, cancellable by `notifications/cancelled` (see
+      * [cancellableToolHandler]). [toolName] is the un-prefixed display name.
+      */
+     fun addTool(
+         toolName: String,
+         name: String,
+         description: String,
+         inputSchema: ToolSchema,
+         handler: suspend (CallToolRequest) -> CallToolResult,
+     ) {
+         val guarded: suspend (CallToolRequest) -> CallToolResult = { request ->
+             suspend fun guardedCall(): CallToolResult {
+                 val enabled = privacyEnabled()
+                 fun blockedApp() = CallToolResult(content = listOf(TextContent("앱 보호 설정에 따라 이 요청을 처리할 수 없습니다.")), isError = true)
+-                if (enabled && ProtectedApps.denies(toolName, request.arguments)) return blockedApp()
++                if (ProtectedApps.denies(toolName, request.arguments)) return blockedApp()
+                 if (enabled && ProtectedContentPolicy.blocks(toolName)) {
+                     return CallToolResult(content = listOf(TextContent("Privacy mode blocks direct access to files, camera and external sharing.")), isError = true)
+                 }
+                 val answer = handler(request)
+-                if (enabled || privacyEnabled()) {
+-                    if (ProtectedApps.denies(toolName, request.arguments)) return blockedApp()
+-                    if (answer.content.any { it !is TextContent }) {
++                val enabledAfter = privacyEnabled()
++                if (ProtectedApps.denies(toolName, request.arguments)) return blockedApp()
++                if (enabled != enabledAfter) {
++                    return CallToolResult(content = listOf(TextContent("Privacy mode changed; repeat the request.")), isError = true)
++                }
++                if (enabledAfter) {
++                    if (answer.content.any { it !is TextContent && !(toolName == "get_screen_state" && it is ImageContent) }) {
+                         return CallToolResult(content = listOf(TextContent("Privacy mode blocks image, audio and other non-text content.")), isError = true)
+                     }
+                 }
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt
+--- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ScreenIntrospectionTools.kt
+@@ -73,7 +73,7 @@
+         @Volatile private var includeScreenshotEnabled: Boolean = true
+ 
+         suspend fun execute(arguments: JsonObject?): CallToolResult {
+-            val includeScreenshot = parseIncludeScreenshot(arguments) && !privacyToolGate.isEnabled()
++            val includeScreenshot = parseIncludeScreenshot(arguments)
+             // Validated with a cursor too, although the cursor's page keeps the options of its fresh capture
+             val annotate = parseAnnotate(arguments)
+             val formatOptions = parseFormatOptions(arguments)
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/PrivacyModeIntegrationTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/PrivacyModeIntegrationTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/PrivacyModeIntegrationTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integration/PrivacyModeIntegrationTest.kt
+@@ -5,436 +5,497 @@
+ import android.content.ClipData
+ import android.content.ClipboardManager
+ import android.content.Context
++import android.graphics.Bitmap
++import android.graphics.Canvas
++import android.graphics.RectF
+ import android.view.accessibility.AccessibilityNodeInfo
+ import android.view.inputmethod.SurroundingText
+ import com.danielealbano.androidremotecontrolmcp.data.model.PlaceholderFormat
+ import com.danielealbano.androidremotecontrolmcp.data.model.PrivacyModeConfig
+ import com.danielealbano.androidremotecontrolmcp.data.model.RedactionMode
++import com.danielealbano.androidremotecontrolmcp.data.model.ScreenshotData
+ import com.danielealbano.androidremotecontrolmcp.mcp.tools.stripUntrustedWarning
+ import com.danielealbano.androidremotecontrolmcp.privacy.PiiCategory
+ import com.danielealbano.androidremotecontrolmcp.privacy.PiiDetection
+ import com.danielealbano.androidremotecontrolmcp.privacy.PrivacyModeStatus
+ import com.danielealbano.androidremotecontrolmcp.privacy.ner.NerResult
+ import com.danielealbano.androidremotecontrolmcp.privacy.ner.NerSegment
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.AccessibilityNodeData
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.BoundsData
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.ElementInfo
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.ScreenInfo
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.WindowData
+ import com.danielealbano.androidremotecontrolmcp.services.notifications.NotificationData
++import com.danielealbano.androidremotecontrolmcp.services.screencapture.ScreenCaptureProvider
+ import io.mockk.Runs
+ import io.mockk.coEvery
+-import io.mockk.coVerify
+ import io.mockk.every
+ import io.mockk.just
+ import io.mockk.mockk
++import io.mockk.mockkConstructor
+ import io.mockk.slot
++import io.mockk.unmockkConstructor
+ import io.mockk.verify
+ import io.modelcontextprotocol.kotlin.sdk.client.Client
+ import io.modelcontextprotocol.kotlin.sdk.types.TextContent
+ import kotlinx.coroutines.test.runTest
+ import kotlinx.serialization.json.Json
+ import kotlinx.serialization.json.jsonObject
+ import kotlinx.serialization.json.jsonPrimitive
+ import org.junit.jupiter.api.AfterEach
+ import org.junit.jupiter.api.Assertions.assertEquals
+ import org.junit.jupiter.api.Assertions.assertFalse
+ import org.junit.jupiter.api.Assertions.assertNotEquals
+ import org.junit.jupiter.api.Assertions.assertTrue
+ import org.junit.jupiter.api.BeforeEach
+ import org.junit.jupiter.api.DisplayName
+ import org.junit.jupiter.api.Test
+ 
+ @DisplayName("Privacy Mode Egress Integration Tests")
+ class PrivacyModeIntegrationTest {
+     private val screenInfo = ScreenInfo(width = 1080, height = 2400, densityDpi = 420, orientation = "portrait")
+ 
+     // Deterministic-only config: model-backed categories disabled so no model is required.
+     private val deterministicEnabled =
+         PrivacyModeConfig(
+             enabled = true,
+             disabledCategories = setOf(PiiCategory.NAMES, PiiCategory.ADDRESSES, PiiCategory.NATIONAL_IDS),
+         )
+ 
+     @BeforeEach
+     fun setUp() {
+         McpIntegrationTestHelper.mockAndroidLog()
+     }
+ 
+     @AfterEach
+     fun tearDown() {
+         McpIntegrationTestHelper.unmockAndroidLog()
+     }
+ 
+     private fun treeWith(
+         text: String,
+         isPassword: Boolean = false,
+     ): AccessibilityNodeData =
+         AccessibilityNodeData(
+             id = "node_root",
+             className = "android.widget.FrameLayout",
+             bounds = BoundsData(0, 0, 1080, 2400),
+             visible = true,
+             enabled = true,
+             children =
+                 listOf(
+                     AccessibilityNodeData(
+                         id = "node_field",
+                         className = "android.widget.TextView",
+                         text = text,
+                         bounds = BoundsData(100, 200, 900, 260),
+                         visible = true,
+                         enabled = true,
+                         isPassword = isPassword,
+                     ),
+                 ),
+         )
+ 
+     private fun MockDependencies.setupTree(tree: AccessibilityNodeData): AccessibilityNodeInfo =
+         McpIntegrationTestHelper.setupMultiWindowMock(
+             deps = this,
+             tree = tree,
+             screenInfo = screenInfo,
+             packageName = "com.example.app",
+             activityName = ".MainActivity",
+         )
+ 
+     @Test
+     fun `privacy disabled leaves output untouched`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             deps.setupTree(treeWith("john@example.com"))
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result = client.callTool(name = "android_get_screen_state", arguments = emptyMap())
+                 assertNotEquals(true, result.isError)
+                 val text = (result.content[0] as TextContent).text
+                 assertTrue(text.contains("john@example.com"))
+             }
+         }
+ 
+     @Test
+     fun `enabled redacts email in tree output`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
+             deps.setupTree(treeWith("john@example.com"))
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result = client.callTool(name = "android_get_screen_state", arguments = emptyMap())
+                 assertNotEquals(true, result.isError)
+                 val text = (result.content[0] as TextContent).text
+                 assertTrue(text.contains("EMAIL#"))
+                 assertFalse(text.contains("john@example.com"))
+             }
+         }
+ 
+     @Test
+     fun `redact mode renders redacted marker`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(
+                 deps,
+                 deterministicEnabled.copy(redactionMode = RedactionMode.REDACT),
+                 PrivacyModeStatus.ReadyDeterministicOnly,
+             )
+             deps.setupTree(treeWith("john@example.com"))
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result = client.callTool(name = "android_get_screen_state", arguments = emptyMap())
+                 assertNotEquals(true, result.isError)
+                 val text = (result.content[0] as TextContent).text
+                 assertTrue(text.contains("[REDACTED:EMAIL]"))
+                 assertFalse(text.contains("john@example.com"))
+             }
+         }
+ 
+     @Test
+     fun `numbered format stable across two calls`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(
+                 deps,
+                 deterministicEnabled.copy(placeholderFormat = PlaceholderFormat.NUMBERED),
+                 PrivacyModeStatus.ReadyDeterministicOnly,
+             )
+             deps.setupTree(treeWith("john@example.com"))
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val first = screenStateText(client)
+                 val second = screenStateText(client)
+                 assertTrue(first.contains("[EMAIL_1]"))
+                 assertTrue(second.contains("[EMAIL_1]"))
+             }
+         }
+ 
+     @Test
+     fun `password node text suppressed`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
+             deps.setupTree(treeWith("hunter2secret", isPassword = true))
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result = client.callTool(name = "android_get_screen_state", arguments = emptyMap())
+                 assertNotEquals(true, result.isError)
+                 val text = (result.content[0] as TextContent).text
+                 assertFalse(text.contains("hunter2secret"))
+             }
+         }
+ 
+     @Test
+     fun `fail closed returns error not data`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             // All categories enabled (NAMES requires the model) but the model is unavailable.
+             McpIntegrationTestHelper.setPrivacy(
+                 deps,
+                 PrivacyModeConfig(enabled = true),
+                 PrivacyModeStatus.Unavailable("model file missing"),
+             )
+             deps.setupTree(treeWith("john@example.com"))
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result = client.callTool(name = "android_get_screen_state", arguments = emptyMap())
+                 assertEquals(true, result.isError)
+                 val text = (result.content[0] as TextContent).text
+                 assertTrue(text.contains("Privacy mode"))
+                 assertFalse(text.contains("john@example.com"))
+             }
+         }
+ 
+     @Test
+     fun `notification_list titles redacted`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
+             every { deps.notificationProvider.isReady() } returns true
+             coEvery { deps.notificationProvider.getNotifications(null, null) } returns
+                 listOf(
+                     NotificationData(
+                         notificationId = "aabbcc01",
+                         packageName = "com.example.app",
+                         appName = "Example",
+                         title = "Mail from john@example.com",
+                         text = "Body",
+                         bigText = null,
+                         subText = null,
+                         timestamp = 1_700_000_000_000L,
+                         isOngoing = false,
+                         isClearable = true,
+                         category = null,
+                         groupKey = null,
+                         actions = emptyList(),
+                     ),
+                 )
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result = client.callTool(name = "android_notification_list", arguments = emptyMap())
+                 assertNotEquals(true, result.isError)
+                 val text = (result.content[0] as TextContent).text
+                 assertTrue(text.contains("EMAIL#"))
+                 assertFalse(text.contains("john@example.com"))
+             }
+         }
+ 
+     @Test
+     fun `get_clipboard redacted`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
+             val mockContext = mockk<Context>()
+             val mockClipboardManager = mockk<ClipboardManager>()
+             val mockClipData = mockk<ClipData>()
+             val mockItem = mockk<ClipData.Item>()
+             every { deps.accessibilityServiceProvider.getContext() } returns mockContext
+             every { mockContext.getSystemService(ClipboardManager::class.java) } returns mockClipboardManager
+             every { mockClipboardManager.primaryClip } returns mockClipData
+             every { mockClipData.itemCount } returns 1
+             every { mockClipData.getItemAt(0) } returns mockItem
+             every { mockItem.text } returns "reach me at john@example.com"
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result = client.callTool(name = "android_get_clipboard", arguments = emptyMap())
+                 assertNotEquals(true, result.isError)
+                 val text = (result.content[0] as TextContent).text
+                 val parsed = Json.parseToJsonElement(stripUntrustedWarning(text)).jsonObject
+                 val clip = parsed["text"]?.jsonPrimitive?.content ?: ""
+                 assertTrue(clip.contains("EMAIL#"))
+                 assertFalse(clip.contains("john@example.com"))
+             }
+         }
+ 
+     @Test
+     fun `find_nodes substitutes placeholder argument`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
+             deps.setupTree(treeWith("placeholder-search-anchor"))
+ 
+             // Seed the pseudonym store so a placeholder maps back to the original email.
+             val placeholder = deps.privacyToolGate.text("john@example.com", "seed")
+             assertTrue(placeholder!!.startsWith("EMAIL#"))
+ 
+             val valueSlot = slot<String>()
+             every {
+                 deps.elementFinder.findElements(any<List<WindowData>>(), any(), capture(valueSlot), any())
+             } returns emptyList()
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result =
+                     client.callTool(
+                         name = "android_find_nodes",
+                         arguments = mapOf("by" to "text", "value" to placeholder),
+                     )
+                 assertNotEquals(true, result.isError)
+                 assertEquals("john@example.com", valueSlot.captured)
+             }
+         }
+ 
+     @Test
+     fun `node selector reverses the placeholder and redacts the ambiguous candidates`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
+             deps.setupTree(treeWith("john@example.com"))
+             val placeholder = deps.privacyToolGate.text("john@example.com", "seed")!!
+ 
+             val valueSlot = slot<String>()
+             val match =
+                 ElementInfo(
+                     id = "node_field",
+                     text = "john@example.com",
+                     className = "android.widget.TextView",
+                     bounds = BoundsData(100, 200, 900, 260),
+                     visible = true,
+                 )
+             every {
+                 deps.elementFinder.findElements(any<List<WindowData>>(), any(), capture(valueSlot), any())
+             } returns listOf(match, match.copy(id = "node_field_2"))
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result =
+                     client.callTool(
+                         name = "android_click_node",
+                         arguments = mapOf("by" to "text", "value" to placeholder),
+                     )
+                 assertEquals(true, result.isError)
+                 assertEquals("john@example.com", valueSlot.captured)
+                 val text = (result.content[0] as TextContent).text
+                 assertTrue(text.contains("node_field_2"), text)
+                 assertTrue(text.contains("EMAIL#"), text)
+                 assertFalse(text.contains("john@example.com"), text)
+             }
+         }
+ 
+     @Test
+     fun `type_append_text substitutes placeholder back`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
+ 
+             val editTree =
+                 AccessibilityNodeData(
+                     id = "node_root",
+                     className = "android.widget.FrameLayout",
+                     bounds = BoundsData(0, 0, 1080, 2400),
+                     visible = true,
+                     children =
+                         listOf(
+                             AccessibilityNodeData(
+                                 id = "node_edit",
+                                 className = "android.widget.EditText",
+                                 text = "",
+                                 bounds = BoundsData(50, 800, 500, 900),
+                                 editable = true,
+                                 focusable = true,
+                                 enabled = true,
+                                 visible = true,
+                             ),
+                         ),
+                 )
+             McpIntegrationTestHelper.focusInputOn(deps, deps.setupTree(editTree), "node_edit")
+             coEvery { deps.actionExecutor.clickNode("node_edit", any<List<WindowData>>()) } returns Result.success(Unit)
+             every { deps.typeInputController.isReady() } returns true
+             every { deps.typeInputController.setSelection(any(), any()) } returns true
+ 
+             // General reads (cursor positioning + initial length) see an empty field.
+             every { deps.typeInputController.getSurroundingText(any(), any(), any()) } returns mockSurroundingText("")
+ 
+             // Per-character verification reads back what has been committed so far.
+             val committed = StringBuilder()
+             every { deps.typeInputController.commitText(any(), any()) } answers {
+                 committed.append(firstArg<String>())
+                 true
+             }
+             every { deps.typeInputController.getSurroundingText(any(), eq(0), eq(0)) } answers {
+                 mockSurroundingText(committed.toString())
+             }
+ 
+             // Seed the pseudonym store so the placeholder reverses to the real value.
+             val placeholder = deps.privacyToolGate.text("john@example.com", "seed")!!
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result =
+                     client.callTool(
+                         name = "android_type_append_text",
+                         arguments = mapOf("node_id" to "node_edit", "text" to placeholder),
+                     )
+                 assertNotEquals(true, result.isError)
+                 assertEquals("john@example.com", committed.toString())
+             }
+         }
+ 
+     @Test
+     fun `model detections redact names`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(deps, PrivacyModeConfig(enabled = true), PrivacyModeStatus.Ready)
+             deps.setupTree(treeWith("John Smith"))
+             coEvery { deps.piiModelInference.infer(any()) } answers {
+                 firstArg<List<NerSegment>>().map { segment ->
+                     NerResult(
+                         segment.key,
+                         listOf(PiiDetection(PiiCategory.NAMES, 0, segment.text.length, PiiDetection.Source.MODEL)),
+                     )
+                 }
+             }
+ 
+             McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                 val result = client.callTool(name = "android_get_screen_state", arguments = emptyMap())
+                 assertNotEquals(true, result.isError)
+                 val text = (result.content[0] as TextContent).text
+                 assertTrue(text.contains("NAME#"))
+                 assertFalse(text.contains("John Smith"))
+             }
+         }
+ 
+     @Test
+-    fun `privacy mode blocks screenshots with or without annotation`() =
++    fun `screenshot masking invoked with flagged bounds`() =
+         runTest {
+             val deps = McpIntegrationTestHelper.createMockDependencies()
+             McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
+             deps.setupTree(treeWith("john@example.com"))
+             every { deps.screenCaptureProvider.isScreenCaptureAvailable() } returns true
+ 
+-            McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+-                for (annotate in listOf(true, false)) {
++            val resized = mockk<Bitmap>(relaxed = true)
++            val masked = mockk<Bitmap>(relaxed = true)
++            coEvery { deps.screenCaptureProvider.captureScreenshotBitmap(any(), any()) } returns Result.success(resized)
++            every { resized.copy(Bitmap.Config.ARGB_8888, true) } returns masked
++            every { masked.width } returns 1080
++            every { masked.height } returns 2400
++
++            mockkConstructor(Canvas::class)
++            every { anyConstructed<Canvas>().drawRect(any<RectF>(), any()) } just Runs
++
++            val annotated = mockk<Bitmap>(relaxed = true)
++            every { deps.screenshotAnnotator.annotate(masked, any(), any(), any()) } returns annotated
++            every { deps.screenshotEncoder.bitmapToScreenshotData(any(), any()) } returns
++                ScreenshotData(data = "dGVzdA==", width = 700, height = 500)
++
++            try {
++                McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                     val result =
+                         client.callTool(
+                             name = "android_get_screen_state",
+-                            arguments = mapOf("include_screenshot" to true, "annotate" to annotate),
++                            arguments = mapOf("include_screenshot" to true),
+                         )
+                     assertNotEquals(true, result.isError)
+-                    assertTrue(result.content.all { it is TextContent })
+-                    val output = result.content.joinToString { (it as TextContent).text }
+-                    assertFalse(output.contains("john@example.com"))
+-                    assertTrue(output.contains("EMAIL#"))
+                 }
++                // The masked copy (not the raw captured bitmap) must be the one annotated/encoded.
++                verify { deps.screenshotAnnotator.annotate(masked, any(), 1080, 2400) }
++            } finally {
++                unmockkConstructor(Canvas::class)
+             }
+-            coVerify(exactly = 0) { deps.screenCaptureProvider.captureScreenshotBitmap(any(), any()) }
+-            verify(exactly = 0) { deps.screenshotEncoder.bitmapToScreenshotData(any(), any()) }
+-            verify(exactly = 0) { deps.screenshotAnnotator.annotate(any(), any(), any(), any()) }
++        }
++
++    @Test
++    fun `screenshot with annotate false encodes the masked copy`() =
++        runTest {
++            val deps = McpIntegrationTestHelper.createMockDependencies()
++            McpIntegrationTestHelper.setPrivacy(deps, deterministicEnabled, PrivacyModeStatus.ReadyDeterministicOnly)
++            deps.setupTree(treeWith("john@example.com"))
++            every { deps.screenCaptureProvider.isScreenCaptureAvailable() } returns true
++
++            val resized = mockk<Bitmap>(relaxed = true)
++            val masked = mockk<Bitmap>(relaxed = true)
++            coEvery { deps.screenCaptureProvider.captureScreenshotBitmap(any(), any()) } returns Result.success(resized)
++            every { resized.copy(Bitmap.Config.ARGB_8888, true) } returns masked
++            every { masked.width } returns 1080
++            every { masked.height } returns 2400
++
++            mockkConstructor(Canvas::class)
++            every { anyConstructed<Canvas>().drawRect(any<RectF>(), any()) } just Runs
++
++            every { deps.screenshotEncoder.bitmapToScreenshotData(any(), any()) } returns
++                ScreenshotData(data = "dGVzdA==", width = 700, height = 500)
++
++            try {
++                McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
++                    val result =
++                        client.callTool(
++                            name = "android_get_screen_state",
++                            arguments = mapOf("include_screenshot" to true, "annotate" to false),
++                        )
++                    assertNotEquals(true, result.isError)
++                }
++                // The masked copy (not the raw captured bitmap) must be the one encoded, without annotation.
++                verify(exactly = 1) {
++                    deps.screenshotEncoder.bitmapToScreenshotData(masked, ScreenCaptureProvider.DEFAULT_QUALITY)
++                }
++                verify(exactly = 0) { deps.screenshotEncoder.bitmapToScreenshotData(resized, any()) }
++                verify(exactly = 0) { deps.screenshotAnnotator.annotate(any(), any(), any(), any()) }
++                verify(exactly = 1) { masked.recycle() }
++                verify(exactly = 1) { resized.recycle() }
++            } finally {
++                unmockkConstructor(Canvas::class)
++            }
+         }
+ 
+     private suspend fun screenStateText(client: Client): String {
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt
+@@ -28,7 +28,8 @@
+         assertTrue(ProtectedApps.shouldDeny(blocked, emptyList(), "tap", null, false))
+         assertTrue(ProtectedApps.shouldDeny(blocked, safe, "open_app", "private.app", false))
+         assertTrue(ProtectedApps.shouldDeny(blocked, safe, "get_screen_state", null, true))
+-        for (tool in listOf("notification_list", "notification_reply", "list_apps", "get_clipboard")) {
++        assertFalse(ProtectedApps.shouldDeny(blocked, safe, "list_apps", null, false))
++        for (tool in listOf("notification_list", "notification_reply", "get_clipboard")) {
+             assertTrue(ProtectedApps.shouldDeny(blocked, safe, tool, null, false))
+         }
+     }
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/PrivacyModeManagerTest.kt
+@@ -239,6 +239,15 @@
+         }
+ 
+     @Test
++    fun `model management skips download when already installed`() =
++        runTest {
++            every { store.isReady() } returns true
++            manager.manageModelInBackground(remove = false)
++            coVerify(exactly = 0) { downloader.download() }
++            assertFalse(manager.managementFailed.value)
++        }
++
++    @Test
+     fun `migration inference failure retains legacy`() =
+         runTest {
+             withConfig(PrivacyModeConfig(enabled = true))
