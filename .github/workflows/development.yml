@@ -6,6 +6,7 @@ on:
       - 'dev/**'
     paths:
       - 'patches/**'
+      - 'migration/**'
       - 'scripts/**'
       - '.github/workflows/development.yml'
   workflow_dispatch:
