@@ -830,7 +830,7 @@ import kotlinx.serialization.json.jsonPrimitive
                 "--header", "Accept: application/dns-json",
                 "--data-urlencode", "name=$host",
                 "--data-urlencode", "type=A", resolver,
-            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            ).redirectErrorStream(true).start()
             try {
                 if (!process.waitFor(20, TimeUnit.SECONDS) || process.exitValue() != 0) return null
                 val body = process.inputStream.bufferedReader().use { it.readText() }
