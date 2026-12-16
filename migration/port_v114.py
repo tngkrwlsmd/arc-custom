@@ -660,6 +660,50 @@ class ForegroundWindowTest {
         # mandatory, but allow bounded propagation time on busy CI runners.
         test_edit("integration/CloudflareTunnelIntegrationTest.kt", [
             ("private const val FETCH_MAX_RETRIES = 5", "private const val FETCH_MAX_RETRIES = 10"),
+            ("""                if (e is UnknownHostException) {
+                    dnsFailures++
+                }
+""", """                if (e is UnknownHostException) {
+                    dnsFailures++
+                    // Independently resolve the newly issued public hostname.
+                    // Only a real, certificate-verified HTTPS response can
+                    // satisfy the existing response assertion.
+                    fetchWithIndependentDns(url)?.let { return it }
+                }
+"""),
+            ("""    companion object {
+        private const val EXPECTED_RESPONSE_BODY = "tunnel-test-ok"
+""", """    private fun fetchWithIndependentDns(url: String): String? {
+        val uri = URI(url)
+        require(uri.scheme == "https" && uri.host.endsWith(".trycloudflare.com"))
+        return try {
+            val process = ProcessBuilder(
+                "curl", "--fail", "--silent", "--show-error", "--proto", "=https",
+                "--connect-timeout", "8", "--max-time", "15",
+                "--doh-url", "https://dns.google/dns-query", url,
+            ).redirectErrorStream(true).start()
+            try {
+                if (!process.waitFor(20, TimeUnit.SECONDS)) return null
+                val output = process.inputStream.bufferedReader().use { it.readText() }
+                if (process.exitValue() == 0) {
+                    System.err.println("Live HTTPS verified using independent DNS resolver")
+                    output
+                } else {
+                    System.err.println("Independent DNS/HTTPS check failed: curl exit " + process.exitValue())
+                    null
+                }
+            } finally {
+                if (process.isAlive) process.destroyForcibly()
+            }
+        } catch (e: java.io.IOException) {
+            System.err.println("Independent DNS check unavailable")
+            null
+        }
+    }
+
+    companion object {
+        private const val EXPECTED_RESPONSE_BODY = "tunnel-test-ok"
+"""),
             ("private const val DNS_PROPAGATION_DELAY_MS = 30_000L", "private const val DNS_PROPAGATION_DELAY_MS = 90_000L"),
             ("private const val TUNNEL_TEST_TIMEOUT_SECONDS = 360L", "private const val TUNNEL_TEST_TIMEOUT_SECONDS = 600L"),
         ])
