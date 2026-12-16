@@ -419,6 +419,242 @@ internal fun resetMcpServerStatusForTest() {
         }"""),
         ])
         report["shell_interlock_overlay"] = "applied"
+        # v1.14.0.1: an external activity (e.g. PackageInstaller) may open on
+        # a separate MuMu display. Follow the verified foreground on fresh
+        # reads, not the package that happened to launch ARC previously.
+        main_ns = new / "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp"
+        service_file = main_ns / "services/accessibility/McpAccessibilityService.kt"
+        service = service_file.read_text(encoding="utf8")
+        def replace_exact(source, before, after):
+            if source.count(before) != 1:
+                raise RuntimeError("Display focus migration anchor missing or ambiguous: " + before[:120])
+            return source.replace(before, after, 1)
+        start = "    // Only use a different display when a matching accessible application window exists.\n"
+        end = "    /** Global actions cannot target a display through the public Android API. */"
+        if service.count(start) != 1 or service.count(end) != 1:
+            raise RuntimeError("Display selector anchors changed")
+        first = service.index(start)
+        last = service.index(end, first)
+        service = service[:first] + """    /**
+     * The OS can expose multiple independently focused displays. Use the
+     * active root only to disambiguate those candidates; do not guess a
+     * background app or a default display when foreground is unknown.
+     */
+    private fun foregroundWindow(
+        all: android.util.SparseArray<out List<AccessibilityWindowInfo>>,
+        pendingPackage: String? = null,
+    ): ForegroundWindow {
+        val candidates = buildList {
+            for (index in 0 until all.size()) {
+                val displayId = all.keyAt(index)
+                for (window in all.valueAt(index)) {
+                    if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION ||
+                        window.type == AccessibilityWindowInfo.TYPE_SYSTEM
+                    ) {
+                        add(ForegroundWindow(
+                            displayId, window.id, window.root?.packageName?.toString(),
+                            window.isFocused, window.isActive,
+                        ))
+                    }
+                }
+            }
+        }
+        return chooseForegroundWindow(candidates, rootInActiveWindow?.windowId, pendingPackage)
+            ?: throw IllegalStateException("Foreground display is unavailable or ambiguous; read the screen again")
+    }
+
+    @Synchronized
+    private fun resolveDisplayId(): Int {
+        if (!isMultiDisplay()) {
+            updateSelectedDisplay(Display.DEFAULT_DISPLAY)
+            requestedPackage = null
+            return Display.DEFAULT_DISPLAY
+        }
+        return acceptForeground(foregroundWindow(getWindowsOnAllDisplays(), requestedPackage))
+    }
+
+    private fun acceptForeground(window: ForegroundWindow): Int {
+        check(displayManager().getDisplay(window.displayId) != null) { "Foreground display disappeared" }
+        updateSelectedDisplay(window.displayId)
+        // A launch is a one-shot assertion, not a permanent package pin.
+        requestedPackage = null
+        return window.displayId
+    }
+
+""" + service[last:]
+        service = replace_exact(service, "    // An explicit launch pins the package, not a transient MuMu display number.",
+            "    // An explicit launch must be observed once before normal foreground following resumes.")
+        service = replace_exact(service, """        if (isMultiDisplay() && requestedPackage != null) {
+            val target = requestedPackage
+            val present = getWindowsOnAllDisplays().get(id)?.any {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName?.toString() == target
+            } == true
+            if (!present) throw IllegalStateException("Target app moved or closed; read the screen again")
+        }""", """        if (isMultiDisplay()) {
+            val foreground = foregroundWindow(getWindowsOnAllDisplays(), requestedPackage)
+            // A coordinate/action/capture must not silently jump to another display.
+            check(foreground.displayId == id) { "Foreground display changed; read the screen again" }
+        }""")
+        service = replace_exact(service, """        else getAccessibilityWindows().let { list ->
+            (list.firstOrNull { it.isFocused } ?: list.firstOrNull { it.isActive }
+                ?: list.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION })?.root
+        }""", """        else {
+            val all = getWindowsOnAllDisplays()
+            val foreground = foregroundWindow(all, requestedPackage)
+            check(foreground.displayId == getSelectedDisplayId()) { "Foreground display changed; read the screen again" }
+            all.get(foreground.displayId)?.firstOrNull { it.id == foreground.windowId }?.root
+        }""")
+        service = replace_exact(service, """    fun getAccessibilityWindows(): List<AccessibilityWindowInfo> =
+        try {
+            if (!isMultiDisplay()) {
+                updateSelectedDisplay(Display.DEFAULT_DISPLAY)
+                windows ?: emptyList()
+            } else {
+                val id = resolveDisplayId()
+                getWindowsOnAllDisplays().get(id) ?: emptyList()
+            }""", """    @Synchronized
+    fun getAccessibilityWindows(): List<AccessibilityWindowInfo> =
+        try {
+            if (!isMultiDisplay()) {
+                updateSelectedDisplay(Display.DEFAULT_DISPLAY)
+                requestedPackage = null
+                windows ?: emptyList()
+            } else {
+                val all = getWindowsOnAllDisplays()
+                val id = acceptForeground(foregroundWindow(all, requestedPackage))
+                all.get(id).orEmpty()
+            }""")
+        service = replace_exact(service, """        else getWindowsOnAllDisplays().get(getSelectedDisplayId())
+            ?.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                (requestedPackage == null || it.root?.packageName?.toString() == requestedPackage) }
+            ?.root?.packageName?.toString()""", """        else getRootNode()?.packageName?.toString()""")
+        service = replace_exact(service, "    fun getCurrentPackageName(): String? =",
+            """    // The protection check must not re-target a pending gesture. Inspect
+    // the actual foreground without changing selected display or its cache.
+    @Synchronized
+    internal fun protectionWindows(): List<AccessibilityWindowInfo> {
+        if (!isMultiDisplay()) return windows.orEmpty()
+        val all = getWindowsOnAllDisplays()
+        val foreground = foregroundWindow(all)
+        return all.get(foreground.displayId).orEmpty()
+    }
+
+    fun getCurrentPackageName(): String? =""")
+        service_file.write_text(service, encoding="utf8")
+        protection_file = main_ns / "privacy/ProtectedApps.kt"
+        protection = protection_file.read_text(encoding="utf8")
+        protection = replace_exact(protection, """            val visible = service.getAccessibilityWindows()
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .map { it.root?.packageName?.toString() }
+            val active = service.getRootNode()?.packageName?.toString()""", """            val windows = service.protectionWindows()
+            val visible = windows
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .map { it.root?.packageName?.toString() }
+            val active = (windows.firstOrNull { it.isFocused } ?: windows.firstOrNull { it.isActive })
+                ?.root?.packageName?.toString()""")
+        protection_file.write_text(protection, encoding="utf8")
+        # A small pure selector makes focus rules testable without emulating
+        # framework window objects or requiring a device.
+        focus_path = main_ns / "services/accessibility/ForegroundWindow.kt"
+        if focus_path.exists():
+            raise RuntimeError("ForegroundWindow.kt already exists")
+        focus_path.write_text("""package com.danielealbano.androidremotecontrolmcp.services.accessibility
+
+internal data class ForegroundWindow(
+    val displayId: Int,
+    val windowId: Int,
+    val packageName: String?,
+    val focused: Boolean,
+    val active: Boolean,
+)
+
+/**
+ * Never filter to the requested package first: that would mistake a
+ * background window for the current foreground. A pending launch may be
+ * confirmed only after its foreground is visible and identifiable.
+ */
+internal fun chooseForegroundWindow(
+    windows: List<ForegroundWindow>,
+    activeRootId: Int?,
+    pendingPackage: String? = null,
+): ForegroundWindow? {
+    val focused = windows.filter { it.focused }
+    val candidates = focused.ifEmpty { windows.filter { it.active } }
+    val chosen = candidates.singleOrNull()
+        ?: candidates.singleOrNull { it.windowId == activeRootId }
+        ?: return null
+    return chosen.takeIf {
+        !it.packageName.isNullOrBlank() && (pendingPackage == null || pendingPackage == it.packageName)
+    }
+}
+""", encoding="utf8")
+        focus_test = test_ns / "services/accessibility/ForegroundWindowTest.kt"
+        if focus_test.exists():
+            raise RuntimeError("ForegroundWindowTest.kt already exists")
+        focus_test.write_text("""package com.danielealbano.androidremotecontrolmcp.services.accessibility
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+class ForegroundWindowTest {
+    private val arc = ForegroundWindow(3, 81, "arc", true, true)
+    private val installer = ForegroundWindow(5, 82, "com.android.packageinstaller", true, true)
+    private val home = ForegroundWindow(0, 12, "launcher", false, false)
+
+    @Test
+    fun confirmedLaunchDoesNotPermanentlyPinPackage() {
+        assertEquals(arc, chooseForegroundWindow(listOf(home, arc), 81, "arc"))
+        val background = arc.copy(focused = false, active = false)
+        assertEquals(installer, chooseForegroundWindow(listOf(home, background, installer), 82))
+    }
+
+    @Test
+    fun pendingLaunchDoesNotTargetBackgroundApp() {
+        assertNull(chooseForegroundWindow(listOf(arc.copy(focused = false, active = false), installer), 82, "arc"))
+    }
+
+    @Test
+    fun pendingLaunchDoesNotFallBackToHome() {
+        assertNull(chooseForegroundWindow(listOf(home.copy(focused = true, active = true)), 12, "arc"))
+    }
+
+    @Test
+    fun installerClosesAndOriginalAppRegainsFocus() {
+        assertEquals(arc, chooseForegroundWindow(listOf(home, arc), 81))
+    }
+
+    @Test
+    fun activeRootDisambiguatesMultipleFocusedDisplays() {
+        assertEquals(installer, chooseForegroundWindow(listOf(arc, installer), 82))
+    }
+
+    @Test
+    fun ambiguousFocusWithoutMatchingRootFailsClosed() {
+        assertNull(chooseForegroundWindow(listOf(arc, installer), null))
+        assertNull(chooseForegroundWindow(listOf(arc, installer), 99))
+    }
+
+    @Test
+    fun uniqueActiveWindowIsUsedWhenNoFocusedWindowExists() {
+        val activeInstaller = installer.copy(focused = false)
+        assertEquals(activeInstaller, chooseForegroundWindow(listOf(home, activeInstaller), 82))
+    }
+
+    @Test
+    fun inaccessibleForegroundDoesNotExposeBackground() {
+        val inaccessible = installer.copy(packageName = null)
+        assertNull(chooseForegroundWindow(listOf(arc.copy(focused = false), inaccessible), 82))
+    }
+
+    @Test
+    fun noForegroundNeverFallsBackToAnArbitraryDisplay() {
+        assertNull(chooseForegroundWindow(listOf(home), 12))
+        assertNull(chooseForegroundWindow(emptyList(), null))
+    }
+}
+""", encoding="utf8")
+        report["display_focus_overlay"] = "applied"
         report["candidate_translation"] = verify_translation(
             resource_map(new / EN), resource_map(new / KO), "candidate Korean including shell settings"
         )
