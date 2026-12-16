@@ -677,10 +677,9 @@ diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/vi
              viewModelScope.launch {
                  settingsRepository.updatePrivacyModeEnabled(false)
 diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
-index c8d15be..488d24e 100644
 --- a/app/src/main/res/values-ko/strings.xml
 +++ b/app/src/main/res/values-ko/strings.xml
-@@ -535,4 +535,11 @@
+@@ -535,4 +535,13 @@
      <string name="permission_accessibility_connecting">서비스 연결 중</string>
      <string name="permission_accessibility_disconnected">권한 허용됨 · 서비스 연결 필요</string>
      <string name="permission_accessibility_failed">접근성 서비스 오류</string>
@@ -691,13 +690,14 @@ index c8d15be..488d24e 100644
 +    <string name="model_local_management">기기 내 모델 관리</string>
 +    <string name="model_disable_before_remove">제거하려면 개인정보 보호 모드를 먼저 끄세요.</string>
 +    <string name="model_management_failed">모델 변경 실패. 상태를 확인하고 다시 시도하세요.</string>
++    <string name="protected_app_search_clear">검색어 지우기</string>
++    <string name="protected_app_search_no_results">검색 결과가 없습니다.</string>
  </resources>
 \ No newline at end of file
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 8e4e060..66efee3 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -593,4 +593,11 @@
+@@ -593,4 +593,13 @@
      <string name="permission_accessibility_connecting">Service connecting</string>
      <string name="permission_accessibility_disconnected">Permission enabled; service connection required</string>
      <string name="permission_accessibility_failed">Accessibility service error</string>
@@ -708,6 +708,8 @@ index 8e4e060..66efee3 100644
 +    <string name="model_local_management">On-device model management</string>
 +    <string name="model_disable_before_remove">Turn off Privacy Mode before removing the model.</string>
 +    <string name="model_management_failed">Model operation failed. Check its status and try again.</string>
++    <string name="protected_app_search_clear">Clear search</string>
++    <string name="protected_app_search_no_results">No matching apps.</string>
  </resources>
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModelTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/viewmodels/PrivacyViewModelTest.kt
 index 4a3e7e9..7ba7aa9 100644
@@ -1027,15 +1029,127 @@ diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/sc
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt
-@@ -45,7 +45,7 @@
+@@ -3,15 +3,26 @@
+ import android.content.Intent
++import androidx.compose.foundation.Image
+ import androidx.compose.foundation.layout.*
+ import androidx.compose.foundation.lazy.LazyColumn
+ import androidx.compose.foundation.lazy.items
+ import androidx.compose.foundation.selection.toggleable
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.Android
++import androidx.compose.material.icons.filled.Close
++import androidx.compose.material.icons.filled.Search
+ import androidx.compose.material3.*
+ import androidx.compose.runtime.*
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.ImageBitmap
++import androidx.compose.ui.graphics.asImageBitmap
+ import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.semantics.Role
+ import androidx.compose.ui.unit.dp
++import androidx.core.graphics.drawable.toBitmap
++import com.danielealbano.androidremotecontrolmcp.R
+ import com.danielealbano.androidremotecontrolmcp.privacy.ProtectedApps
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.launch
+@@ -30,7 +41,9 @@
+         Text("보호할 앱 선택 (" + saved.size + ")")
+     }
+     if (!editing) return
+-    var entries by remember { mutableStateOf<List<Pair<String,String>>?>(null) }
++    var entries by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
++    var query by remember { mutableStateOf("") }
++    val filtered = remember(entries, query) { filterProtectedApps(entries.orEmpty(), query) }
+     LaunchedEffect(Unit) {
+         entries = withContext(Dispatchers.IO) {
+             val pm = context.packageManager
+@@ -45,17 +58,45 @@
          title = { Text("보호할 앱") },
          text = {
              Column {
 -                Text("개인정보 보호 모드에서 선택한 앱이나 ARC가 화면에 보이면 원격 조작과 조회를 차단합니다. 하나 이상 선택하면 알림, 앱 목록, 클립보드 읽기와 이전 화면의 다음 페이지도 차단됩니다.")
 +                Text("선택한 앱의 원격 조작과 조회를 개인정보 보호 모드와 관계없이 차단합니다. 보호 설정 변경을 막기 위해 ARC 화면도 보호합니다. 앱 출처를 확인할 수 없는 알림·클립보드 및 이전 화면 데이터는 안전을 위해 제한됩니다.")
                  if (error) Text("설정을 저장하지 못했습니다.", color = MaterialTheme.colorScheme.error)
-                 if (entries == null) LinearProgressIndicator()
-                 LazyColumn(Modifier.heightIn(max = 320.dp)) {
+-                if (entries == null) LinearProgressIndicator()
+-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+-                    items(entries.orEmpty(), key = { it.first }) { (id, label) ->
++                OutlinedTextField(
++                    value = query,
++                    onValueChange = { query = it },
++                    label = { Text(stringResource(R.string.notification_filter_search_label)) },
++                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
++                    trailingIcon = {
++                        if (query.isNotEmpty()) {
++                            IconButton(onClick = { query = "" }, enabled = !saving) {
++                                Icon(
++                                    Icons.Default.Close,
++                                    contentDescription = stringResource(R.string.protected_app_search_clear),
++                                )
++                            }
++                        }
++                    },
++                    enabled = !saving,
++                    singleLine = true,
++                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
++                )
++                if (entries == null) LinearProgressIndicator(Modifier.fillMaxWidth())
++                else if (filtered.isEmpty()) {
++                    Text(
++                        stringResource(R.string.protected_app_search_no_results),
++                        style = MaterialTheme.typography.bodySmall,
++                        modifier = Modifier.padding(vertical = 12.dp),
++                    )
++                }
++                LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 320.dp)) {
++                    items(filtered, key = { it.first }) { (id, label) ->
+                         Row(Modifier.fillMaxWidth().toggleable(id in selection, enabled = !saving,
+                             role = Role.Checkbox, onValueChange = { checked ->
+                                 selection = if (checked) selection + id else selection - id
+                             }).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                             Checkbox(checked = id in selection, onCheckedChange = null)
+-                            Column(Modifier.padding(start = 10.dp)) {
++                            Spacer(Modifier.width(8.dp))
++                            ProtectedAppIcon(id)
++                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                 Text(label)
+                                 Text(id, style = MaterialTheme.typography.bodySmall)
+                             }
+@@ -78,3 +119,31 @@
+         dismissButton = { TextButton(enabled = !saving, onClick = { editing = false }) { Text("취소") } },
+     )
+ }
++
++@Composable
++private fun ProtectedAppIcon(packageId: String) {
++    val context = LocalContext.current
++    val iconSize = 40.dp
++    val sizePx = with(LocalDensity.current) { iconSize.roundToPx() }
++    // Fetch only visible rows, outside the main thread; missing apps retain a generic icon.
++    val bitmap by produceState<ImageBitmap?>(null, context, packageId, sizePx) {
++        value = withContext(Dispatchers.IO) {
++            runCatching {
++                context.packageManager.getApplicationIcon(packageId)
++                    .toBitmap(width = sizePx, height = sizePx)
++                    .asImageBitmap()
++            }.getOrNull()
++        }
++    }
++    val icon = bitmap
++    if (icon != null) {
++        Image(bitmap = icon, contentDescription = null, modifier = Modifier.size(iconSize))
++    } else {
++        Icon(
++            Icons.Default.Android,
++            contentDescription = null,
++            modifier = Modifier.size(iconSize),
++            tint = MaterialTheme.colorScheme.onSurfaceVariant,
++        )
++    }
++}
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt
@@ -1890,3 +2004,74 @@ diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/t
      private val connection = mockk<ClientConnection>(relaxed = true).also { every { it.sessionId } returns SESSION_ID }
      private val ok = CallToolResult(content = listOf(TextContent(text = "ok")))
  
+diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppSearch.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppSearch.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppSearch.kt
+@@ -0,0 +1,12 @@
++package com.danielealbano.androidremotecontrolmcp.ui.screens.settings
++
++internal fun filterProtectedApps(
++    entries: List<Pair<String, String>>,
++    query: String,
++): List<Pair<String, String>> {
++    val normalized = query.trim()
++    if (normalized.isEmpty()) return entries
++    return entries.filter { (packageId, label) ->
++        label.contains(normalized, ignoreCase = true) || packageId.contains(normalized, ignoreCase = true)
++    }
++}
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppSearchTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppSearchTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppSearchTest.kt
+@@ -0,0 +1,49 @@
++package com.danielealbano.androidremotecontrolmcp.ui.screens.settings
++
++import org.junit.jupiter.api.Assertions.assertEquals
++import org.junit.jupiter.api.Test
++
++class ProtectedAppSearchTest {
++    private val apps = listOf(
++        "com.elevenst" to "11번가",
++        "com.azure.authenticator" to "Authenticator",
++        "com.openai.chatgpt" to "ChatGPT",
++        "com.example.removed" to "com.example.removed",
++    )
++
++    @Test
++    fun `blank queries keep the complete list in its original order`() {
++        assertEquals(apps, filterProtectedApps(apps, ""))
++        assertEquals(apps, filterProtectedApps(apps, " \t "))
++    }
++
++    @Test
++    fun `search matches a partial app name ignoring case and surrounding whitespace`() {
++        assertEquals(listOf(apps[2]), filterProtectedApps(apps, "  chatgpt  "))
++    }
++
++    @Test
++    fun `search matches Korean names and package identifiers`() {
++        assertEquals(listOf(apps[0]), filterProtectedApps(apps, "번가"))
++        assertEquals(listOf(apps[1]), filterProtectedApps(apps, "AZURE"))
++    }
++
++    @Test
++    fun `saved entries without a launcher can still be found by package`() {
++        assertEquals(listOf(apps[3]), filterProtectedApps(apps, "removed"))
++    }
++
++    @Test
++    fun `no match returns an empty list without changing the source entries`() {
++        val source = apps.toMutableList()
++        assertEquals(emptyList<Pair<String, String>>(), filterProtectedApps(source, "not-installed"))
++        assertEquals(listOf(apps[2]), filterProtectedApps(source, "chat"))
++        assertEquals(apps, source)
++        assertEquals(apps, filterProtectedApps(source, ""))
++    }
++
++    @Test
++    fun `matching several packages preserves the original ordering`() {
++        assertEquals(apps, filterProtectedApps(apps, "com."))
++    }
++}

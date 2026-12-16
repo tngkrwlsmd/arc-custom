@@ -251,7 +251,7 @@ def main():
         apply_shell_protection(new)
         # Keep upstream's 18-language coverage check strict. Custom ARC UI
         # additions are intentionally English/Korean; other languages fall back
-        # to English only for the exact reviewed set of 67 custom resources.
+        # to English only for the exact reviewed set of 69 custom resources.
         official_en = ET.fromstring(git(new, "show", f"HEAD:{EN}", capture=True).stdout)
         official_names = {e.get("name") for e in official_en}
         added_names = {e.get("name") for e in ET.parse(new / EN).getroot()} - official_names
@@ -275,7 +275,8 @@ def main():
             "model_remove_confirm", "permission_accessibility_connecting",
             "permission_accessibility_disconnected", "permission_accessibility_failed",
             "permission_accessibility_ready", "permission_accessibility_required", "permission_manage",
-            "permission_not_granted", "storage_location_allow_read_label", "storage_location_allow_read_on",
+            "permission_not_granted", "protected_app_search_clear", "protected_app_search_no_results",
+            "storage_location_allow_read_label", "storage_location_allow_read_on",
             "storage_name_dcim", "storage_name_downloads", "storage_name_movies", "storage_name_music",
             "storage_name_pictures", "storage_name_recordings", "storage_os_access_full",
             "storage_os_access_owned", "storage_os_access_partial",
