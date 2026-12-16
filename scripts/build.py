@@ -145,7 +145,32 @@ def main():
     vendor=src/"vendor/ngrok-java"
     slf_ver=re.search(r"<slf4j.version>([\d.]+)</slf4j.version>",(vendor/"pom.xml").read_text())[1]
     slf=work/f"slf4j-api-{slf_ver}.jar"
-    download(f"https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/{slf_ver}/{slf.name}",slf)
+    # Maven Central exposes two official HTTPS endpoints. A hosted runner may
+    # receive a transient 404 or rate limit from one CDN edge. Verify the
+    # repository's published checksum before using either copy.
+    coordinate=f"org/slf4j/slf4j-api/{slf_ver}/{slf.name}"
+    errors=[]
+    for central in ("https://repo.maven.apache.org/maven2","https://repo1.maven.org/maven2"):
+        checksum_file=work/(slf.name+".sha1")
+        try:
+            download(f"{central}/{coordinate}.sha1",checksum_file)
+            expected=checksum_file.read_text(encoding="ascii").strip().split()[0].lower()
+            if not re.fullmatch(r"[a-f0-9]{40}",expected):
+                raise ValueError("Invalid Maven Central checksum")
+            download(f"{central}/{coordinate}",slf)
+            with slf.open("rb") as dependency:
+                actual=hashlib.file_digest(dependency,"sha1").hexdigest()
+            if actual!=expected:
+                raise ValueError("SLF4J checksum mismatch")
+            print("SLF4J verified from Maven Central",central,flush=True)
+            break
+        except (urllib.error.URLError,TimeoutError,ConnectionError) as error:
+            errors.append(str(error))
+            slf.unlink(missing_ok=True)
+        finally:
+            checksum_file.unlink(missing_ok=True)
+    else:
+        raise RuntimeError("Maven Central dependency unavailable: "+"; ".join(errors))
     api=vendor/"ngrok-java"
     native=vendor/"ngrok-java-native"
     api_jar=api/"target/ngrok-java-1.2.0-SNAPSHOT.jar"
