@@ -246,6 +246,12 @@ def main():
             ('ServerStatus.Running(port = 0, bindingAddress = "ARC Relay", relayOnly = true)',
              'ServerStatus.Running(port = 0, bindingAddress = "ARC Relay", oauthEnabled = false, publicUrlOverride = "", relayOnly = true)'),
         ])
+        teardown_test = new / "app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/McpServerServiceTeardownTest.kt"
+        teardown = teardown_test.read_text(encoding="utf8")
+        old_call = "registration.registerAll(any(), any(), any(), any(), any())"
+        if teardown.count(old_call) != 1:
+            raise RuntimeError("Unexpected teardown test registration signature")
+        teardown_test.write_text(teardown.replace(old_call, "registration.registerAll(any(), any(), any(), any(), any(), any())"), encoding="utf8")
         apply_shell_protection(new)
         report["shell_interlock_overlay"] = "applied"
         report["candidate_translation"] = verify_translation(

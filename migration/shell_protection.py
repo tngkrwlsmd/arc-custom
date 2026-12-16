@@ -113,25 +113,32 @@ internal object ShellAccessPolicy {
         }
     }
 
-    suspend fun <T> guard(repository: SettingsRepository, action: suspend () -> T): T {
-        requireAllowed(repository)
+    suspend fun <T> guard(accessAllowed: suspend () -> Boolean, action: suspend () -> T): T {
+        suspend fun check() {
+            if (!accessAllowed()) throw McpToolException.PermissionDenied(
+                "Shell access is disabled. Both protection modes must be off and Shell must be enabled in settings.",
+            )
+        }
+        check()
         val result = action()
-        requireAllowed(repository)
+        check()
         return result
     }
 }
 """)
     edit(root, NS / "mcp/tools/ShellTools.kt", [
+        ("    val timeSource: TimeSource = TimeSource.Monotonic,\n)",
+         "    val timeSource: TimeSource = TimeSource.Monotonic,\n    internal val accessAllowed: suspend () -> Boolean = { ShellAccessPolicy.current(settingsRepository) },\n)"),
         ("import com.danielealbano.androidremotecontrolmcp.services.shell.ShellAuthorizationRequest",
          "import com.danielealbano.androidremotecontrolmcp.services.shell.ShellAccessPolicy\nimport com.danielealbano.androidremotecontrolmcp.services.shell.ShellAuthorizationRequest"),
         ("inputSchema = ShellToolDescriptions.runSchema(background),\n        ) { request -> execute(request.arguments) }",
-         "inputSchema = ShellToolDescriptions.runSchema(background),\n        ) { request -> ShellAccessPolicy.guard(context.settingsRepository) { execute(request.arguments) } }"),
+         "inputSchema = ShellToolDescriptions.runSchema(background),\n        ) { request -> ShellAccessPolicy.guard(context.accessAllowed) { execute(request.arguments) } }"),
         ("inputSchema = ShellToolDescriptions.outputSchema(toolNamePrefix),\n        ) { request -> execute(request.arguments) }",
-         "inputSchema = ShellToolDescriptions.outputSchema(toolNamePrefix),\n        ) { request -> ShellAccessPolicy.guard(context.settingsRepository) { execute(request.arguments) } }"),
+         "inputSchema = ShellToolDescriptions.outputSchema(toolNamePrefix),\n        ) { request -> ShellAccessPolicy.guard(context.accessAllowed) { execute(request.arguments) } }"),
         ("inputSchema = ShellToolDescriptions.killSchema(),\n        ) { request -> execute(request.arguments) }",
-         "inputSchema = ShellToolDescriptions.killSchema(),\n        ) { request -> ShellAccessPolicy.guard(context.settingsRepository) { execute(request.arguments) } }"),
+         "inputSchema = ShellToolDescriptions.killSchema(),\n        ) { request -> ShellAccessPolicy.guard(context.accessAllowed) { execute(request.arguments) } }"),
         ("inputSchema = ShellToolDescriptions.emptySchema(),\n        ) { _ -> execute() }",
-         "inputSchema = ShellToolDescriptions.emptySchema(),\n        ) { _ -> ShellAccessPolicy.guard(context.settingsRepository) { execute() } }"),
+         "inputSchema = ShellToolDescriptions.emptySchema(),\n        ) { _ -> ShellAccessPolicy.guard(context.accessAllowed) { execute() } }"),
     ])
     edit(root, NS / "services/shell/ShellProcessManager.kt", [
         ("    private val clock: () -> Long,\n) : ShellProcessManager {",
@@ -386,9 +393,51 @@ import org.junit.jupiter.api.DisplayName"""),
     @Test
     fun `stopping closes the approvals only`() {"""),
     ])
-    edit(root, TEST / "services/shell/ShellLifecycleTest.kt", [
-        ("        verify(exactly = 1) { approvals.close() }\n        verify(exactly = 0) { processManager.shutdown() }",
-         "        verify(exactly = 2) { approvals.close() }\n        verify(exactly = 1) { processManager.shutdown() }"),
+    edit(root, TEST / "integration/ShellToolsIntegrationTest.kt", [
+        ("import com.danielealbano.androidremotecontrolmcp.services.shell.ShellCommandAuthorizerImpl",
+         "import com.danielealbano.androidremotecontrolmcp.services.shell.ShellAccessPolicy\nimport com.danielealbano.androidremotecontrolmcp.services.shell.ShellCommandAuthorizerImpl"),
+        ("    private var config = ServerConfig()",
+         "    private var config = ServerConfig(shellConfig = ShellConfig(enabled = true))\n    @Volatile private var appProtectionActive = false"),
+        ('            "/scratch",\n        )\n    private val deps',
+         '''            "/scratch",
+            accessAllowed = {
+                ShellAccessPolicy.allowed(config.shellConfig.enabled, config.privacyModeConfig.enabled, appProtectionActive)
+            },
+        )
+    private val deps'''),
+        ("    private companion object {",
+         """    @Test
+    fun `every shell tool rejects access whenever protection or the master switch blocks it`() =
+        runBlocking {
+            val tools = listOf("exec", "start", "output", "kill", "list")
+            McpIntegrationTestHelper.withTestApplication(deps) { client, _ ->
+                for ((enabled, privacy, apps) in listOf(
+                    Triple(false, false, false),
+                    Triple(true, true, false),
+                    Triple(true, false, true),
+                    Triple(true, true, true),
+                )) {
+                    config = config.copy(
+                        shellConfig = config.shellConfig.copy(enabled = enabled),
+                        privacyModeConfig = config.privacyModeConfig.copy(enabled = privacy),
+                    )
+                    appProtectionActive = apps
+                    for (tool in tools) {
+                        val response = client.callTool(name = "android_shell_$tool", arguments = emptyMap())
+                        assertEquals(true, response.isError)
+                        assertTrue(response.text().contains("Shell access is disabled"), response.text())
+                    }
+                }
+                config = config.copy(
+                    shellConfig = config.shellConfig.copy(enabled = true),
+                    privacyModeConfig = config.privacyModeConfig.copy(enabled = false),
+                )
+                appProtectionActive = false
+                assertEquals("ok", client.exec("printf ok").json()["output"]?.jsonPrimitive?.content)
+            }
+        }
+
+    private companion object {"""),
     ])
     edit(root, TEST / "data/repository/ShellSettingsImplTest.kt", [
         ("        assertFalse(config.elevationEnabled)", "        assertFalse(config.enabled)\n        assertFalse(config.elevationEnabled)"),
