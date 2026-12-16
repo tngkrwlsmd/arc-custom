@@ -770,6 +770,95 @@ class ForegroundWindowTest {
             ("private const val DNS_PROPAGATION_DELAY_MS = 90_000L", "private const val DNS_PROPAGATION_DELAY_MS = 45_000L"),
             ("private const val TUNNEL_TEST_TIMEOUT_SECONDS = 600L", "private const val TUNNEL_TEST_TIMEOUT_SECONDS = 1000L"),
         ])
+        # Do not infer a provider outage from curl exit 6 alone. Verify the
+        # exact newly allocated hostname against two independent HTTPS DNS
+        # resolvers, with a positive control, while the tunnel is still live.
+        test_edit("integration/CloudflareTunnelIntegrationTest.kt", [
+            ("import kotlinx.coroutines.withTimeoutOrNull\n",
+             """import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+"""),
+            ("""                    System.err.println("Quick Tunnel DNS unavailable on allocation $attempt: " + e.message)
+                    if (attempt == 2) throw e""",
+             """                    System.err.println("Quick Tunnel DNS unavailable on allocation $attempt: " + e.message)
+                    val host = URI(tunnelUrl).host
+                    if (!confirmUnpublishedDns(host)) {
+                        throw AssertionError("DNS publication failure could not be independently proven", e)
+                    }
+                    System.err.println("Quick Tunnel DNS publication proof allocation=$attempt host=$host cloudflare=3 google=3 control=ok")
+                    if (attempt == 2) throw e"""),
+            ("""                } finally {
+                    provider.stop()
+                    assertEquals(TunnelStatus.Disconnected, provider.status.value)
+                }
+                provider = CloudflareTunnelProvider(binaryResolver = binaryResolver)""",
+             """                } finally {
+                    provider.stop()
+                    assertEquals(TunnelStatus.Disconnected, provider.status.value)
+                    System.err.println("Quick Tunnel allocation stopped=$attempt")
+                }
+                provider = CloudflareTunnelProvider(binaryResolver = binaryResolver)"""),
+            ("""    private class UnpublishedTunnelDns(message: String) : java.io.IOException(message)
+""",
+             """    private class UnpublishedTunnelDns(message: String) : java.io.IOException(message)
+
+    private fun confirmUnpublishedDns(host: String): Boolean {
+        if (!host.matches(Regex("[a-z0-9-]+[.]trycloudflare[.]com"))) return false
+        val control = "region1.v2.argotunnel.com"
+        val resolvers = listOf(
+            "https://cloudflare-dns.com/dns-query",
+            "https://dns.google/resolve",
+        )
+        return resolvers.all { resolver ->
+            queryDns(resolver, control) == 0 && queryDns(resolver, host) == 3
+        }
+    }
+
+    // Return only a verified positive A answer or an explicit NXDOMAIN.
+    // Transport errors, malformed responses, SERVFAIL, and mismatched
+    // questions are not evidence that a DNS record was never published.
+    private fun queryDns(resolver: String, host: String): Int? {
+        return try {
+            val process = ProcessBuilder(
+                "curl", "--fail", "--silent", "--show-error", "--proto", "=https",
+                "--connect-timeout", "8", "--max-time", "15", "--get",
+                "--header", "Accept: application/dns-json",
+                "--data-urlencode", "name=$host",
+                "--data-urlencode", "type=A", resolver,
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            try {
+                if (!process.waitFor(20, TimeUnit.SECONDS) || process.exitValue() != 0) return null
+                val body = process.inputStream.bufferedReader().use { it.readText() }
+                val result = Json.parseToJsonElement(body).jsonObject
+                val question = result["Question"]?.jsonArray?.singleOrNull()?.jsonObject ?: return null
+                if (question["name"]?.jsonPrimitive?.contentOrNull?.trimEnd('.') != host ||
+                    question["type"]?.jsonPrimitive?.intOrNull != 1
+                ) return null
+                val status = result["Status"]?.jsonPrimitive?.intOrNull ?: return null
+                val answers = result["Answer"]?.jsonArray.orEmpty()
+                when {
+                    status == 3 && answers.isEmpty() -> 3
+                    status == 0 && answers.any { it.jsonObject["type"]?.jsonPrimitive?.intOrNull == 1 } -> 0
+                    else -> null
+                }
+            } finally {
+                if (process.isAlive) process.destroyForcibly()
+            }
+        } catch (e: java.io.IOException) {
+            null
+        } catch (e: IllegalArgumentException) {
+            null
+        } catch (e: IllegalStateException) {
+            null
+        }
+    }
+"""),
+        ])
         report["candidate_translation"] = verify_translation(
             resource_map(new / EN), resource_map(new / KO), "candidate Korean including shell settings"
         )

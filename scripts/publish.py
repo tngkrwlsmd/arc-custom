@@ -95,7 +95,9 @@ def main():
     # Draft first: a failed upload never makes an incomplete release available.
     notes=f"Upstream {data.get('upstreamTag',tag)} ({data['sourceCommit']}). Korean resources and MuMu display patch. Signed with the existing KO certificate. Required JVM tests, APK identity and integrity checks passed. Live tunnel test policy and results are recorded in release.json. MuMu and physical-phone runtime tests are not performed by CI. Source and patch scripts: https://github.com/{REPO}/tree/{os.environ['GITHUB_SHA']} ."
     if data["liveTests"].get("status")=="external_unavailable":
-        notes += "\n\nLive Cloudflare Quick Tunnel was NOT verified: external HTTP 429 provisioning limit. Required tests passed; no claim of successful external connectivity."
+        reason = {"cloudflare_quick_tunnel_http_429": "external HTTP 429 provisioning limit",
+                  "cloudflare_quick_tunnel_dns_unpublished": "two independently confirmed unpublished Quick Tunnel DNS names"}[data["liveTests"]["reason"]]
+        notes += f"\n\nLive Cloudflare Quick Tunnel was NOT verified: {reason}. Required tests passed; no claim of successful external connectivity."
     require_public(env)
     run(["gh","release","create",tag,"--repo",REPO,"--draft","--target",os.environ["GITHUB_SHA"],"--title",f"ARC KO {tag}","--notes",notes],env=env)
     run(["gh","release","upload",tag,final,metadata,sha_file,"--repo",REPO],env=env)
