@@ -40,7 +40,6 @@ jobs:
           retention-days: 1
           if-no-files-found: warn
   pin:
-    if: github.ref_name != 'dev/arc-v1.14.0'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -56,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # This development branch validates fixes against the deployed source baseline only.
-          REQUESTED_TAG: ${{ inputs.upstream_tag || (github.ref_name == 'dev/privacy-controls-20261216' && 'v1.13.0') || '' }}
+          REQUESTED_TAG: ${{ inputs.upstream_tag || (github.ref_name == 'dev/privacy-controls-20261216' && 'v1.13.0') || (github.ref_name == 'dev/arc-v1.14.0' && 'v1.14.0') || '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -68,7 +67,8 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           python3 scripts/ci_policy.py "$tag"
   verify:
-    needs: pin
+    needs: [pin, port-v114]
+    if: always() && needs.pin.result == 'success' && (needs.port-v114.result == 'success' || needs.port-v114.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -86,12 +86,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
         with:
           cache-read-only: false
+      - name: Download reviewed migration candidate
+        if: github.ref_name == 'dev/arc-v1.14.0'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: arc-v114-migration-report
+          path: ${{ runner.temp }}/arc-port-candidate
       - name: Verify development build and regression tests
         env:
           UPSTREAM_TAG: ${{ needs.pin.outputs.tag }}
           UPSTREAM_COMMIT: ${{ needs.pin.outputs.source_commit }}
           UPSTREAM_SHA256: ${{ needs.pin.outputs.upstream_sha256 }}
           MODE: ${{ matrix.mode }}
+          ARC_PORT_CANDIDATE: ${{ github.ref_name == 'dev/arc-v1.14.0' && format('{0}/arc-port-candidate', runner.temp) || '' }}
         shell: bash
         run: |
           set -euo pipefail
