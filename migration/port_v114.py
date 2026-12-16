@@ -252,6 +252,23 @@ def main():
         if teardown.count(old_call) != 1:
             raise RuntimeError("Unexpected teardown test registration signature")
         teardown_test.write_text(teardown.replace(old_call, "registration.registerAll(any(), any(), any(), any(), any(), any())"), encoding="utf8")
+        # v1.14 localized logging and storage errors require UiText, not String.
+        from shell_protection import edit, NS
+        for file, pairs in (
+            ("data/repository/SettingsRepositoryImpl.kt", [
+                ("""                        "Storage location '$description' read access ${if (n.toBoolean()) "allowed" else "revoked"}"
+""", """                        com.danielealbano.androidremotecontrolmcp.utils.textAsReceived("Storage location '$description' read access ${if (n.toBoolean()) "allowed" else "revoked"}")
+"""),
+                ("""                    "Storage location '$locationId' read access ${if (n.toBoolean()) "allowed" else "revoked"}"
+""", """                    com.danielealbano.androidremotecontrolmcp.utils.textAsReceived("Storage location '$locationId' read access ${if (n.toBoolean()) "allowed" else "revoked"}")
+"""),
+            ]),
+            ("ui/viewmodels/MainViewModel.kt", [
+                ('_storageError.tryEmit("Failed to update read permission: ${e.message}")',
+                 '_storageError.tryEmit(com.danielealbano.androidremotecontrolmcp.utils.textAsReceived("Failed to update read permission: ${e.message}"))'),
+            ]),
+        ):
+            edit(new, NS / file, pairs)
         apply_shell_protection(new)
         report["shell_interlock_overlay"] = "applied"
         report["candidate_translation"] = verify_translation(
