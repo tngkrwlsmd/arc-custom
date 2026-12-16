@@ -35,7 +35,8 @@ jobs:
         id: pin
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED_TAG: ${{ inputs.upstream_tag }}
+          # This development branch validates fixes against the deployed source baseline only.
+          REQUESTED_TAG: ${{ inputs.upstream_tag || (github.ref_name == 'dev/privacy-controls-20261216' && 'v1.13.0') || '' }}
         shell: bash
         run: |
           set -euo pipefail
