@@ -217,6 +217,35 @@ def main():
                 # Keep the new upstream file unchanged on conflict; do not use partial merges.
                 report["file_conflicts"].append({"path": path, "reason": "three-way merge conflict",
                                                  "hunks": merge.stdout.count(b"<<<<<<< ")})
+        # v1.14 migrated user-visible logs/errors to typed, localized UiText
+        # and requires the active OAuth/public URL fields in Running status.
+        ns = new / "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp"
+        def compat_edit(relative, pairs):
+            p = ns / relative
+            content = p.read_text(encoding="utf8")
+            for before, after in pairs:
+                if content.count(before) != 1:
+                    raise RuntimeError("v1.14 compile compatibility anchor: " + relative + ": " + before)
+                content = content.replace(before, after, 1)
+            p.write_text(content, encoding="utf8")
+        compat_edit("data/repository/SettingsRepositoryImpl.kt", [
+            ("import com.danielealbano.androidremotecontrolmcp.utils.uiText",
+             "import com.danielealbano.androidremotecontrolmcp.utils.uiText\nimport com.danielealbano.androidremotecontrolmcp.utils.textAsReceived"),
+            ("""                        "Storage location '$description' read access ${if (n.toBoolean()) "allowed" else "revoked"}" """.rstrip(),
+             """                        textAsReceived("Storage location '$description' read access ${if (n.toBoolean()) "allowed" else "revoked"}")"""),
+            ("""                    "Storage location '$locationId' read access ${if (n.toBoolean()) "allowed" else "revoked"}" """.rstrip(),
+             """                    textAsReceived("Storage location '$locationId' read access ${if (n.toBoolean()) "allowed" else "revoked"}")"""),
+        ])
+        compat_edit("ui/viewmodels/MainViewModel.kt", [
+            ("import com.danielealbano.androidremotecontrolmcp.utils.UiText",
+             "import com.danielealbano.androidremotecontrolmcp.utils.UiText\nimport com.danielealbano.androidremotecontrolmcp.utils.textAsReceived"),
+            ('_storageError.tryEmit("Failed to update read permission: ${e.message}")',
+             '_storageError.tryEmit(textAsReceived("Failed to update read permission: ${e.message}"))'),
+        ])
+        compat_edit("services/mcp/McpServerService.kt", [
+            ('ServerStatus.Running(port = 0, bindingAddress = "ARC Relay", relayOnly = true)',
+             'ServerStatus.Running(port = 0, bindingAddress = "ARC Relay", oauthEnabled = false, publicUrlOverride = "", relayOnly = true)'),
+        ])
         apply_shell_protection(new)
         report["shell_interlock_overlay"] = "applied"
         report["candidate_translation"] = verify_translation(
