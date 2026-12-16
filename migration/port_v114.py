@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from resolutions import resolve
 
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = "https://github.com/danielealbano/android-remote-control-mcp.git"
@@ -152,7 +153,7 @@ def copy_or_remove(src, dst):
 def main():
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    report = {"upstream": TAGS, "file_conflicts": [], "resource_conflicts": []}
+    report = {"upstream": TAGS, "file_conflicts": [], "resource_conflicts": [], "reviewed_resolutions": []}
     with tempfile.TemporaryDirectory(prefix="arc-port-") as tmp:
         work = Path(tmp)
         old, new = work / "old", work / "new"
@@ -204,6 +205,11 @@ def main():
             if merge.returncode == 0:
                 (new / path).write_bytes(merge.stdout)
             else:
+                resolved = resolve(path, merge.stdout)
+                if resolved is not None:
+                    (new / path).write_bytes(resolved)
+                    report["reviewed_resolutions"].append(path)
+                    continue
                 conflict_path = out / "conflicts" / path
                 conflict_path.parent.mkdir(parents=True, exist_ok=True)
                 conflict_path.write_bytes(merge.stdout or merge.stderr)
