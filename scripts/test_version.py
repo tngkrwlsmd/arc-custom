@@ -1,5 +1,5 @@
 import unittest
-from build import next_version_code, download
+from build import next_version_code, download, resolve_slf4j, MAVEN_CENTRAL_ENDPOINTS
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -71,6 +71,89 @@ class VerifiedAssetTest(unittest.TestCase):
                 sleep.assert_not_called()
             self.assertEqual(path.read_bytes(),b"existing")
             self.assertFalse(path.with_name(path.name+".part").exists())
+
+
+class MavenDependencyTest(unittest.TestCase):
+    version="2.0.6"
+    name="slf4j-api-2.0.6.jar"
+    data=b"approved dependency fixture"
+    digest=sha256(data).hexdigest()
+
+    def setUp(self):
+        self.tmp=TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.dest=self.root/self.name
+        self.gradle=self.root/"gradle"
+        for p in (patch.dict("build.SLF4J_SHA256",{self.version:self.digest},clear=True),
+                  patch.dict("build.os.environ",{"GRADLE_USER_HOME":str(self.gradle)}),
+                  patch("build.Path.home",return_value=self.root)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def cache_path(self):
+        return self.gradle/"caches/arc-verified-dependencies"/self.digest/self.name
+
+    def test_verified_gradle_cache_avoids_network(self):
+        cached=self.gradle/"caches/modules-2/files-2.1/org.slf4j/slf4j-api"/self.version/"sha1"/self.name
+        cached.parent.mkdir(parents=True)
+        cached.write_bytes(self.data)
+        with patch("build.download") as download_call:
+            self.assertEqual(resolve_slf4j(self.version,self.dest),self.dest)
+            download_call.assert_not_called()
+        self.assertEqual(self.dest.read_bytes(),self.data)
+        self.assertEqual(self.cache_path().read_bytes(),self.data)
+
+    def test_corrupt_cache_falls_back_to_pinned_mirror(self):
+        cached=self.cache_path()
+        cached.parent.mkdir(parents=True)
+        cached.write_bytes(b"corrupt")
+        with patch("urllib.request.urlopen",return_value=BytesIO(self.data)) as request:
+            resolve_slf4j(self.version,self.dest)
+            self.assertEqual(request.call_count,1)
+            self.assertTrue(request.call_args.args[0].startswith(MAVEN_CENTRAL_ENDPOINTS[0]))
+        self.assertEqual(cached.read_bytes(),self.data)
+        self.assertFalse(self.dest.with_name(self.name+".part").exists())
+
+    def test_404_then_rate_limit_then_success(self):
+        from urllib.error import HTTPError
+        not_found=HTTPError("https://example.invalid",404,"Not Found",{},None)
+        limited=HTTPError("https://example.invalid",429,"Too Many Requests",{},None)
+        with patch("urllib.request.urlopen",side_effect=[not_found,*[limited]*4,BytesIO(self.data)]) as request, patch("build.time.sleep"):
+            resolve_slf4j(self.version,self.dest)
+            self.assertEqual(request.call_count,6)
+            for endpoint, index in zip(MAVEN_CENTRAL_ENDPOINTS,(0,1,5)):
+                self.assertTrue(request.call_args_list[index].args[0].startswith(endpoint))
+        self.assertEqual(self.dest.read_bytes(),self.data)
+        self.dest.unlink()
+        with patch("build.download") as download_call:
+            resolve_slf4j(self.version,self.dest)
+            download_call.assert_not_called()
+
+    def test_wrong_mirror_bytes_fail_closed(self):
+        with patch("urllib.request.urlopen",return_value=BytesIO(b"wrong")) as request:
+            with self.assertRaisesRegex(ValueError,"checksum mismatch"):
+                resolve_slf4j(self.version,self.dest)
+            self.assertEqual(request.call_count,1)
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(self.cache_path().exists())
+        self.assertFalse(self.dest.with_name(self.name+".part").exists())
+
+    def test_all_endpoints_unavailable_leave_no_partial_file(self):
+        from urllib.error import URLError
+        with patch("urllib.request.urlopen",side_effect=URLError("offline")) as request, patch("build.time.sleep"):
+            with self.assertRaisesRegex(RuntimeError,"Maven dependency unavailable"):
+                resolve_slf4j(self.version,self.dest)
+            self.assertEqual(request.call_count,4*len(MAVEN_CENTRAL_ENDPOINTS))
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(self.dest.with_name(self.name+".part").exists())
+        self.assertFalse(self.cache_path().exists())
+
+    def test_unreviewed_version_is_rejected_without_network(self):
+        with patch("build.download") as download_call:
+            with self.assertRaisesRegex(ValueError,"Unreviewed SLF4J version"):
+                resolve_slf4j("9.9.9",self.root/"slf4j-api-9.9.9.jar")
+            download_call.assert_not_called()
 
 
 class VersionCodeTest(unittest.TestCase):
