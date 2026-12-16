@@ -56,6 +56,71 @@ def download(url,dest,sha=None):
             time.sleep(delay)
     finally:
         partial.unlink(missing_ok=True)
+# SHA-256 from the Apache Camel Quarkus 3.16.0 release SBOM; its SHA-1
+# also matches the Wikimedia Maven Central mirror. Review any new version
+# explicitly rather than trusting a checksum downloaded with the binary.
+SLF4J_SHA256={"2.0.6":"2f2a92d410b268139d7d63b75ed25e21995cfe4100c19bf23577cfdbc8077bda"}
+MAVEN_CENTRAL_ENDPOINTS=(
+    "https://maven-central.storage-download.googleapis.com/maven2",
+    "https://repo.maven.apache.org/maven2",
+    "https://repo1.maven.org/maven2",
+)
+
+def resolve_slf4j(version,dest):
+    """Use a verified existing JAR, or fetch exact pinned bytes via HTTPS."""
+    expected=SLF4J_SHA256.get(version)
+    if expected is None:
+        raise ValueError("Unreviewed SLF4J version: "+version)
+    dest=Path(dest)
+    name=f"slf4j-api-{version}.jar"
+    if dest.name!=name:
+        raise ValueError("Unexpected SLF4J destination")
+    coordinate=f"org/slf4j/slf4j-api/{version}/{name}"
+    gradle_home=Path(os.environ.get("GRADLE_USER_HOME",str(Path.home()/".gradle")))
+    gradle_cache=gradle_home/"caches/modules-2/files-2.1/org.slf4j/slf4j-api"/version
+    local_maven=Path.home()/".m2/repository"/coordinate
+    # A dedicated content-addressed cache avoids touching Gradle's internal
+    # metadata, and lets a reused runner build even without Maven connectivity.
+    cache=gradle_home/"caches/arc-verified-dependencies"/expected/name
+    candidates=[dest,cache,local_maven,*sorted(gradle_cache.glob(f"*/{name}"))]
+    for candidate in candidates:
+        if candidate.is_file() and digest(candidate)==expected:
+            if candidate!=dest:
+                partial=dest.with_name(dest.name+".part")
+                try:
+                    shutil.copyfile(candidate,partial)
+                    if digest(partial)!=expected:
+                        raise ValueError("SLF4J cache checksum mismatch")
+                    partial.replace(dest)
+                finally:
+                    partial.unlink(missing_ok=True)
+            print("SLF4J SHA256 verified from local cache",flush=True)
+            break
+    else:
+        errors=[]
+        for central in MAVEN_CENTRAL_ENDPOINTS:
+            try:
+                download(f"{central}/{coordinate}",dest,expected)
+                print("SLF4J SHA256 verified",central,flush=True)
+                break
+            except (urllib.error.URLError,TimeoutError,ConnectionError) as error:
+                errors.append(f"{central}: {error}")
+        else:
+            raise RuntimeError("Maven dependency unavailable: "+"; ".join(errors))
+    if not cache.is_file() or digest(cache)!=expected:
+        cache.parent.mkdir(parents=True,exist_ok=True)
+        import tempfile
+        with tempfile.NamedTemporaryFile(dir=cache.parent,prefix=name+".",suffix=".part",delete=False) as handle:
+            temporary=Path(handle.name)
+        try:
+            shutil.copyfile(dest,temporary)
+            if digest(temporary)!=expected:
+                raise ValueError("SLF4J cache checksum mismatch")
+            temporary.replace(cache)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return dest
+
 def main():
     release_tag,mode=sys.argv[1:]
     if mode not in ("test","build","external"):raise ValueError("Invalid CI stage")
@@ -145,32 +210,7 @@ def main():
     vendor=src/"vendor/ngrok-java"
     slf_ver=re.search(r"<slf4j.version>([\d.]+)</slf4j.version>",(vendor/"pom.xml").read_text())[1]
     slf=work/f"slf4j-api-{slf_ver}.jar"
-    # Maven Central exposes two official HTTPS endpoints. A hosted runner may
-    # receive a transient 404 or rate limit from one CDN edge. Verify the
-    # repository's published checksum before using either copy.
-    coordinate=f"org/slf4j/slf4j-api/{slf_ver}/{slf.name}"
-    errors=[]
-    for central in ("https://repo.maven.apache.org/maven2","https://repo1.maven.org/maven2"):
-        checksum_file=work/(slf.name+".sha1")
-        try:
-            download(f"{central}/{coordinate}.sha1",checksum_file)
-            expected=checksum_file.read_text(encoding="ascii").strip().split()[0].lower()
-            if not re.fullmatch(r"[a-f0-9]{40}",expected):
-                raise ValueError("Invalid Maven Central checksum")
-            download(f"{central}/{coordinate}",slf)
-            with slf.open("rb") as dependency:
-                actual=hashlib.file_digest(dependency,"sha1").hexdigest()
-            if actual!=expected:
-                raise ValueError("SLF4J checksum mismatch")
-            print("SLF4J verified from Maven Central",central,flush=True)
-            break
-        except (urllib.error.URLError,TimeoutError,ConnectionError) as error:
-            errors.append(str(error))
-            slf.unlink(missing_ok=True)
-        finally:
-            checksum_file.unlink(missing_ok=True)
-    else:
-        raise RuntimeError("Maven Central dependency unavailable: "+"; ".join(errors))
+    resolve_slf4j(slf_ver,slf)
     api=vendor/"ngrok-java"
     native=vendor/"ngrok-java-native"
     api_jar=api/"target/ngrok-java-1.2.0-SNAPSHOT.jar"
