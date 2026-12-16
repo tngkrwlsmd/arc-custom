@@ -326,7 +326,9 @@ def main():
 """
         test_edit("services/mcp/McpServerServiceLanguageTest.kt", [
             ("import io.mockk.mockkConstructor\n", "import io.mockk.mockkConstructor\nimport io.mockk.mockkObject\n"),
-            ("    fun setUp() {\n", "    fun setUp() {\n" + control_fixture),
+            ("    fun setUp() {\n", "    fun setUp() {\n" + control_fixture + """        mockkStatic(NotificationManagerCompat::class)
+        every { NotificationManagerCompat.from(any()) } returns mockk(relaxed = true)
+"""),
             ("""        val service = spyk(service())
         val configuration = configurationIn("en-US")
         val resources = mockk<Resources> { every { this@mockk.configuration } returns configuration }
