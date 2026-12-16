@@ -386,6 +386,10 @@ import org.junit.jupiter.api.DisplayName"""),
     @Test
     fun `stopping closes the approvals only`() {"""),
     ])
+    edit(root, TEST / "services/shell/ShellLifecycleTest.kt", [
+        ("        verify(exactly = 1) { approvals.close() }\n        verify(exactly = 0) { processManager.shutdown() }",
+         "        verify(exactly = 2) { approvals.close() }\n        verify(exactly = 1) { processManager.shutdown() }"),
+    ])
     edit(root, TEST / "data/repository/ShellSettingsImplTest.kt", [
         ("        assertFalse(config.elevationEnabled)", "        assertFalse(config.enabled)\n        assertFalse(config.elevationEnabled)"),
         ("    fun `syncShizukuProvider applies the stored elevation switch`() =",
