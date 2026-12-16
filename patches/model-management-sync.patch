@@ -1039,7 +1039,7 @@ diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/sc
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/privacy/ProtectedApps.kt
-@@ -40,7 +40,7 @@
+@@ -40,16 +40,29 @@
          cachedPage: Boolean,
      ): Boolean {
          if (blocked.isEmpty()) return false
@@ -1048,6 +1048,28 @@ diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/priva
          if (target != null && target in blocked) return true
          return packages.isEmpty() || packages.any { it.isNullOrBlank() || it in blocked }
      }
+ 
++    internal fun targetDenied(blocked: Set<String>, tool: String, arguments: JsonObject?): Boolean {
++        if (blocked.isEmpty()) return false
++        val targets = listOf("package_id", "package", "package_name")
++            .mapNotNull { (arguments?.get(it) as? JsonPrimitive)?.content?.takeIf(String::isNotBlank) }
++            .toMutableSet()
++        val component = (arguments?.get("component") as? JsonPrimitive)?.content
++        if (!component.isNullOrBlank() && '/' in component) targets.add(component.substringBefore('/'))
++        // Implicit intents can reach a protected package without an explicit package argument.
++        return targets.any { it in blocked } ||
++            (tool in setOf("send_intent", "open_uri") && targets.isEmpty())
++    }
++
+     fun denies(tool: String, arguments: JsonObject?): Boolean {
+         if (unavailable) return true
+         val protectedPackages = selected
+         if (protectedPackages.isEmpty()) return false
+         val service = McpAccessibilityService.instance ?: return true
++        if (targetDenied(protectedPackages + service.packageName, tool, arguments)) return true
+         return try {
+             val visible = service.getAccessibilityWindows()
+                 .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistration.kt
@@ -1785,7 +1807,49 @@ diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/integ
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt
 --- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/ProtectedContentPolicyTest.kt
-@@ -28,7 +28,8 @@
+@@ -1,34 +1,50 @@
+ package com.danielealbano.androidremotecontrolmcp.mcp.tools
+ 
+ import com.danielealbano.androidremotecontrolmcp.privacy.ProtectedApps
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.JsonPrimitive
+ import org.junit.jupiter.api.Assertions.assertFalse
+ import org.junit.jupiter.api.Assertions.assertTrue
+ import org.junit.jupiter.api.Test
+ 
+ class ProtectedContentPolicyTest {
+     @Test
+     fun protectedDirectAccess() {
+         listOf("list_files", "read_file", "write_file", "share_file_via_web", "get_shared_content",
+             "take_camera_photo", "save_camera_video", "send_intent", "open_uri").forEach {
+             assertTrue(ProtectedContentPolicy.blocks(it), it)
+         }
+         listOf("get_screen_state", "list_apps", "tap", "press_key", "get_device_info").forEach {
+             assertFalse(ProtectedContentPolicy.blocks(it), it)
+         }
+     }
+ 
+     @Test
++    fun protectedAppsCheckExplicitAndImplicitIntentTargets() {
++        val blocked = setOf("private.app")
++        fun args(vararg entries: Pair<String, String>) =
++            JsonObject(entries.associate { (key, value) -> key to JsonPrimitive(value) })
++        assertTrue(ProtectedApps.targetDenied(blocked, "send_intent", args("package" to "private.app")))
++        assertTrue(ProtectedApps.targetDenied(blocked, "send_intent", args("component" to "private.app/.Main")))
++        assertTrue(ProtectedApps.targetDenied(blocked, "open_uri", args("package_name" to "private.app")))
++        assertTrue(ProtectedApps.targetDenied(blocked, "open_uri", null))
++        assertFalse(ProtectedApps.targetDenied(blocked, "open_uri", args("package_name" to "public.app")))
++        assertFalse(ProtectedApps.targetDenied(emptySet(), "open_uri", null))
++    }
++
++    @Test
+     fun protectedAppsGuardTargetsWindowsAndCrossAppResults() {
+         val blocked = setOf("private.app")
+         val safe = listOf("public.app")
+         assertFalse(ProtectedApps.shouldDeny(emptySet(), emptyList(), "tap", null, false))
+         assertFalse(ProtectedApps.shouldDeny(blocked, safe, "tap", null, false))
+         assertTrue(ProtectedApps.shouldDeny(blocked, safe + "private.app", "get_screen_state", null, false))
+         assertTrue(ProtectedApps.shouldDeny(blocked, listOf(null), "tap", null, false))
          assertTrue(ProtectedApps.shouldDeny(blocked, emptyList(), "tap", null, false))
          assertTrue(ProtectedApps.shouldDeny(blocked, safe, "open_app", "private.app", false))
          assertTrue(ProtectedApps.shouldDeny(blocked, safe, "get_screen_state", null, true))
