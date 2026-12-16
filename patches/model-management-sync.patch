@@ -1878,3 +1878,15 @@ diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/priva
      fun `migration inference failure retains legacy`() =
          runTest {
              withConfig(PrivacyModeConfig(enabled = true))
+diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistrarTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistrarTest.kt
+--- a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistrarTest.kt
++++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/mcp/tools/LoggedToolRegistrarTest.kt
+@@ -41,7 +41,7 @@
+     private val calls = InFlightToolCalls()
+     private val caller = McpCaller.of("Bearer client-token")
+     private val requestId = RequestId(42L)
+-    private val request = mockk<CallToolRequest>()
++    private val request = mockk<CallToolRequest>().also { every { it.arguments } returns null }
+     private val connection = mockk<ClientConnection>(relaxed = true).also { every { it.sessionId } returns SESSION_ID }
+     private val ok = CallToolResult(content = listOf(TextContent(text = "ok")))
+ 
