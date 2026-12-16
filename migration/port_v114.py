@@ -378,6 +378,36 @@ def main():
             ('        val start = mockk<Intent> { every { action } returns McpServerService.ACTION_START }\n        service.onStartCommand',
              '        val start = mockk<Intent> { every { action } returns McpServerService.ACTION_ENABLE_LOCAL }\n        service.onStartCommand'),
         ])
+        # Each service lifecycle test owns the shared process status only for
+        # its duration. The custom service intentionally retains a startup
+        # Error on teardown; it must not contaminate unrelated ViewModel tests.
+        test_edit("services/mcp/McpServerServiceTestDoubles.kt", [
+            ("import io.mockk.mockk\n",
+             """import com.danielealbano.androidremotecontrolmcp.data.model.ServerStatus
+import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
+
+/** Restore the process-global status after exercising the real service lifecycle. */
+@Suppress("UNCHECKED_CAST")
+internal fun resetMcpServerStatusForTest() {
+    val field = McpServerService::class.java.getDeclaredField("_serverStatus")
+    field.isAccessible = true
+    (field.get(null) as MutableStateFlow<ServerStatus>).value = ServerStatus.Stopped
+}
+"""),
+        ])
+        for lifecycle_test in ("McpServerServiceLanguageTest.kt", "McpServerServiceTeardownTest.kt"):
+            test_edit("services/mcp/" + lifecycle_test, [
+                ("    fun tearDown() = unmockkAll()",
+                 """    fun tearDown() {
+        unmockkAll()
+        resetMcpServerStatusForTest()
+    }"""),
+            ])
+        test_edit("services/mcp/McpServerServiceTeardownTest.kt", [
+            ("// Waits for the start to end and leaves the shared status at Stopped for the next tests, even on a failure",
+             "// Wait for the start to end; the test fixture restores the shared status after teardown."),
+        ])
         # Keep a failed precondition from leaving a blocked coroutine behind.
         test_edit("services/mcp/McpServerServiceTeardownTest.kt", [
             ("        assertTrue(busy.await(START_TIMEOUT_MS, TimeUnit.MILLISECONDS))",
