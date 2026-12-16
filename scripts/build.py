@@ -75,35 +75,54 @@ def main():
     run(["git","clone","--depth","1","--branch",source_tag,f"https://github.com/{UPSTREAM}.git",src])
     commit=run(["git","rev-parse","HEAD"],src,True).strip()
     if commit!=os.environ["UPSTREAM_COMMIT"]:raise ValueError("Upstream commit changed after check")
-    run([sys.executable,ROOT/"patches/apply_patch.py",src])
-    run([sys.executable,ROOT/"patches/update_access.py",src])
     patch=ROOT/"patches/reverse-integration.patch"
-    run(["git","apply","--check","--whitespace=error",patch],src)
-    run(["git","apply","--whitespace=error",patch],src)
     ci_patch=ROOT/"patches/ci-tests.patch"
-    run(["git","apply","--check","--whitespace=error",ci_patch],src)
-    run(["git","apply","--whitespace=error",ci_patch],src)
     accessibility_patch=ROOT/"patches/accessibility-control.patch"
-    run(["git","apply","--check","--whitespace=error",accessibility_patch],src)
-    run(["git","apply","--whitespace=error",accessibility_patch],src)
     navigation_patch=ROOT/"patches/navigation-verification.patch"
-    run(["git","apply","--check","--whitespace=error",navigation_patch],src)
-    run(["git","apply","--whitespace=error",navigation_patch],src)
     host_navigation_patch=ROOT/"patches/host-navigation-sync.patch"
-    run(["git","apply","--check","--whitespace=error",host_navigation_patch],src)
-    run(["git","apply","--whitespace=error",host_navigation_patch],src)
     portable_regression_patch=ROOT/"patches/portable-regression.patch"
-    run(["git","apply","--check","--whitespace=error",portable_regression_patch],src)
-    run(["git","apply","--whitespace=error",portable_regression_patch],src)
     update_install_notification_patch=ROOT/"patches/update-install-notification.patch"
-    run(["git","apply","--check","--whitespace=error",update_install_notification_patch],src)
-    run(["git","apply","--whitespace=error",update_install_notification_patch],src)
     privacy_model_patch=ROOT/"patches/privacy-model-migration.patch"
-    run(["git","apply","--check","--whitespace=error",privacy_model_patch],src)
-    run(["git","apply","--whitespace=error",privacy_model_patch],src)
     model_management_patch=ROOT/"patches/model-management-sync.patch"
-    run(["git","apply","--check","--whitespace=error",model_management_patch],src)
-    run(["git","apply","--whitespace=error",model_management_patch],src)
+    port_candidate=os.environ.get("ARC_PORT_CANDIDATE")
+    port_digest=None
+    if port_candidate:
+        # Development-only candidate. Release requires explicit integration of its provenance.
+        if source_tag!="v1.14.0" or os.environ.get("GITHUB_REF_NAME")!="dev/arc-v1.14.0":
+            raise ValueError("Migration candidate is allowed only on the v1.14 development branch")
+        candidate_dir=Path(port_candidate)
+        candidate=candidate_dir/"candidate.patch"
+        report=json.loads((candidate_dir/"report.json").read_text(encoding="utf8"))
+        if report.get("clean") is not True or report.get("file_conflicts") or report.get("resource_conflicts"):
+            raise ValueError("Unresolved migration conflicts")
+        if report.get("upstream",{}).get(source_tag)!=commit:
+            raise ValueError("Migration upstream mismatch")
+        port_digest=digest(candidate)
+        if port_digest!=report.get("candidate_patch_sha256"):
+            raise ValueError("Migration candidate digest mismatch")
+        run(["git","apply","--check","--whitespace=error",candidate],src)
+        run(["git","apply","--whitespace=error",candidate],src)
+    else:
+        run([sys.executable,ROOT/"patches/apply_patch.py",src])
+        run([sys.executable,ROOT/"patches/update_access.py",src])
+        run(["git","apply","--check","--whitespace=error",patch],src)
+        run(["git","apply","--whitespace=error",patch],src)
+        run(["git","apply","--check","--whitespace=error",ci_patch],src)
+        run(["git","apply","--whitespace=error",ci_patch],src)
+        run(["git","apply","--check","--whitespace=error",accessibility_patch],src)
+        run(["git","apply","--whitespace=error",accessibility_patch],src)
+        run(["git","apply","--check","--whitespace=error",navigation_patch],src)
+        run(["git","apply","--whitespace=error",navigation_patch],src)
+        run(["git","apply","--check","--whitespace=error",host_navigation_patch],src)
+        run(["git","apply","--whitespace=error",host_navigation_patch],src)
+        run(["git","apply","--check","--whitespace=error",portable_regression_patch],src)
+        run(["git","apply","--whitespace=error",portable_regression_patch],src)
+        run(["git","apply","--check","--whitespace=error",update_install_notification_patch],src)
+        run(["git","apply","--whitespace=error",update_install_notification_patch],src)
+        run(["git","apply","--check","--whitespace=error",privacy_model_patch],src)
+        run(["git","apply","--whitespace=error",privacy_model_patch],src)
+        run(["git","apply","--check","--whitespace=error",model_management_patch],src)
+        run(["git","apply","--whitespace=error",model_management_patch],src)
     sdk=Path(os.environ["ANDROID_HOME"])
     gradle=src/"app/build.gradle.kts"
     build=gradle.read_text(encoding="utf-8")
@@ -154,6 +173,9 @@ def main():
                 "customCommit":run(["git","rev-parse","HEAD"],ROOT,True).strip(),
                 "customPatchSha256":digest(patch),"ciPatchSha256":digest(ci_patch),"accessibilityPatchSha256":digest(accessibility_patch),"navigationPatchSha256":digest(navigation_patch),"hostNavigationPatchSha256":digest(host_navigation_patch),"portableRegressionPatchSha256":digest(portable_regression_patch),"updateNotificationPatchSha256":digest(update_install_notification_patch),"privacyModelPatchSha256":digest(privacy_model_patch),
                 "versionCode":code,"versionName":version,"package":PACKAGE}
+    if port_digest is not None:
+        provenance["migrationCandidateSha256"]=port_digest
+        provenance["modelManagementPatchSha256"]=digest(model_management_patch)
     if mode in ("test","external"):
         scope="required" if mode=="test" else "external"
         if mode=="external":
