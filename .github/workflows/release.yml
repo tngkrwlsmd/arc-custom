@@ -275,7 +275,11 @@ jobs:
           UPSTREAM_TAG: ${{ needs.check.outputs.source_tag }}
           UPSTREAM_COMMIT: ${{ needs.check.outputs.source_commit }}
           UPSTREAM_SHA256: ${{ needs.check.outputs.upstream_sha256 }}
-        run: python3 scripts/build.py "$RELEASE_TAG" external
+        run: |
+          set -euo pipefail
+          # Record the independent DNS/HTTPS client used by the tunnel test.
+          curl --version
+          python3 scripts/build.py "$RELEASE_TAG" external
       - name: Preserve external test reports
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
