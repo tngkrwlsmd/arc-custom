@@ -61,7 +61,7 @@ jobs:
           RECOVER_DRAFT: ${{ inputs.recover_draft }}
           NETWORK_ONLY: ${{ inputs.network_only }}
           PATCH_RELEASE: ${{ inputs.patch_release || github.event_name == 'push' }}
-          CUSTOM_RELEASE_TAG: ${{ inputs.release_tag || (github.event_name == 'push' && 'v1.14.0.1') || '' }}
+          CUSTOM_RELEASE_TAG: ${{ inputs.release_tag || (github.event_name == 'push' && 'v1.14.0.2') || '' }}
           CUSTOM_UPSTREAM_TAG: ${{ inputs.upstream_tag || (github.event_name == 'push' && 'v1.14.0') || '' }}
         shell: bash
         run: |
@@ -108,8 +108,8 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "source_tag=$source_tag" >> "$GITHUB_OUTPUT"
-          # Push-triggered release is restricted to the approved v1.14.0.1 app patch.
-          if [[ "$GITHUB_EVENT_NAME" == push && ( "$source_tag" != v1.14.0 || "$tag" != v1.14.0.1 ) ]]; then
+          # Push-triggered release is restricted to the approved v1.14.0.2 app patch.
+          if [[ "$GITHUB_EVENT_NAME" == push && ( "$source_tag" != v1.14.0 || "$tag" != v1.14.0.2 ) ]]; then
             echo 'Unexpected version for approved patch release'; exit 1
           fi
           # Only an exact, published release counts as finished. A draft is retained for review.
