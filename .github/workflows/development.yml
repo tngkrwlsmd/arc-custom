@@ -20,7 +20,26 @@ concurrency:
   group: arc-development-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  port-v114:
+    if: github.ref_name == 'dev/arc-v1.14.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Reconcile upstream v1.14.0 against verified custom base
+        run: python3 migration/port_v114.py "${{ runner.temp }}/arc-port-report"
+      - name: Preserve migration report (not for release)
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: arc-v114-migration-report
+          path: ${{ runner.temp }}/arc-port-report/
+          retention-days: 1
+          if-no-files-found: warn
   pin:
+    if: github.ref_name != 'dev/arc-v1.14.0'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
