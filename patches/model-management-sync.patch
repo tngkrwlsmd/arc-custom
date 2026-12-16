@@ -785,7 +785,126 @@ index ea624d9..742898b 100644
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/PermissionsSettingsScreen.kt
-@@ -128,6 +128,10 @@
+@@ -18,214 +18,236 @@
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.filled.CheckCircle
+ import androidx.compose.material.icons.filled.Error
++import androidx.compose.material.icons.filled.Warning
+ import androidx.compose.material3.ExperimentalMaterial3Api
+ import androidx.compose.material3.Icon
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.OutlinedButton
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.TopAppBar
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.DisposableEffect
++import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.semantics.contentDescription
+ import androidx.compose.ui.semantics.heading
+ import androidx.compose.ui.semantics.semantics
+ import androidx.compose.ui.unit.dp
+ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+ import androidx.lifecycle.Lifecycle
+ import androidx.lifecycle.LifecycleEventObserver
+ import androidx.lifecycle.compose.LocalLifecycleOwner
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.danielealbano.androidremotecontrolmcp.R
+ import com.danielealbano.androidremotecontrolmcp.services.accessibility.McpAccessibilityService.ConnectionState
+ import com.danielealbano.androidremotecontrolmcp.ui.components.TopBarBackButton
+ import com.danielealbano.androidremotecontrolmcp.ui.components.TopBarTitle
+ import com.danielealbano.androidremotecontrolmcp.ui.viewmodels.MainViewModel
+ import com.danielealbano.androidremotecontrolmcp.utils.PermissionUtils
+ 
+ @Composable
+ private fun enabledColor(): Color = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF4CAF50)
+ 
+ @Composable
+ private fun disabledColor(): Color = if (isSystemInDarkTheme()) Color(0xFFEF5350) else Color(0xFFF44336)
+ 
+ @OptIn(ExperimentalMaterial3Api::class)
+ @Composable
+ fun PermissionsSettingsScreen(
+     onBack: () -> Unit,
+     onRequestNotificationPermission: () -> Unit,
+     onRequestCameraPermission: () -> Unit,
+     onRequestMicrophonePermission: () -> Unit,
+     onRequestLocationPermission: () -> Unit,
+     modifier: Modifier = Modifier,
+     viewModel: MainViewModel = hiltViewModel(),
+ ) {
+     val context = LocalContext.current
+     val lifecycleOwner = LocalLifecycleOwner.current
+ 
+     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
+     val accessibilityConnectionState by viewModel.accessibilityConnectionState.collectAsStateWithLifecycle()
+     val accessibilityReady = isAccessibilityEnabled && accessibilityConnectionState == ConnectionState.READY
+     val accessibilityStatus = when {
+         !isAccessibilityEnabled -> R.string.permission_accessibility_required
+         accessibilityConnectionState == ConnectionState.READY -> R.string.permission_accessibility_ready
+         accessibilityConnectionState == ConnectionState.CONNECTING -> R.string.permission_accessibility_connecting
+         accessibilityConnectionState == ConnectionState.FAILED -> R.string.permission_accessibility_failed
+         else -> R.string.permission_accessibility_disconnected
+     }
+     val isNotificationPermissionGranted by viewModel.isNotificationPermissionGranted.collectAsStateWithLifecycle()
+     val isNotificationListenerEnabled by viewModel.isNotificationListenerEnabled.collectAsStateWithLifecycle()
+     val isCameraPermissionGranted by viewModel.isCameraPermissionGranted.collectAsStateWithLifecycle()
+     val isMicrophonePermissionGranted by viewModel.isMicrophonePermissionGranted.collectAsStateWithLifecycle()
+     val isLocationPermissionGranted by viewModel.isLocationPermissionGranted.collectAsStateWithLifecycle()
+ 
++    // Reconcile the Android permission whenever the actual service connection changes.
++    LaunchedEffect(accessibilityConnectionState) {
++        viewModel.refreshPermissionStatus(context)
++    }
++
+     // Refresh permissions on ON_RESUME
+     DisposableEffect(lifecycleOwner) {
+         val observer =
+             LifecycleEventObserver { _, event ->
+                 if (event == Lifecycle.Event.ON_RESUME) {
+                     viewModel.refreshPermissionStatus(context)
+                 }
+             }
+         lifecycleOwner.lifecycle.addObserver(observer)
+         onDispose {
+             lifecycleOwner.lifecycle.removeObserver(observer)
+         }
+     }
+ 
+     Column(modifier = modifier.fillMaxSize()) {
+         TopAppBar(
+             title = { TopBarTitle(stringResource(R.string.settings_permissions_title)) },
+             navigationIcon = { TopBarBackButton(onClick = onBack) },
+             windowInsets = WindowInsets(0),
+         )
+         Column(
+             modifier =
+                 Modifier
+                     .weight(1f)
+                     .verticalScroll(rememberScrollState())
+                     .padding(16.dp),
+         ) {
+             // ---- Required ----
+             PermissionSectionHeader(
+                 title = stringResource(R.string.permission_section_required_title),
+                 subtitle = stringResource(R.string.permission_section_required_subtitle),
+             )
+             PermissionRow(
+                 label = stringResource(R.string.permission_accessibility),
+                 rationale = stringResource(R.string.permission_accessibility_rationale),
+                 isEnabled = accessibilityReady,
+                 statusText = stringResource(accessibilityStatus),
++                pending = isAccessibilityEnabled && (accessibilityConnectionState == ConnectionState.CONNECTING ||
++                    accessibilityConnectionState == ConnectionState.DISCONNECTED),
+                 buttonText = stringResource(if (isAccessibilityEnabled) R.string.permission_manage else R.string.permission_enable),
+                 onAction = { PermissionUtils.openAccessibilitySettings(context) },
+                 actionEnabled = true,
+             )
  
              Spacer(modifier = Modifier.height(16.dp))
  
@@ -796,6 +915,115 @@ diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/sc
              // ---- Required if you use a feature ----
              PermissionSectionHeader(
                  title = stringResource(R.string.permission_section_required_if_title),
+                 subtitle = stringResource(R.string.permission_section_required_if_subtitle),
+             )
+             PermissionRow(
+                 label = stringResource(R.string.permission_notifications),
+                 rationale = stringResource(R.string.permission_notifications_rationale),
+                 isEnabled = isNotificationPermissionGranted,
+                 statusText = stringResource(if (isNotificationPermissionGranted) R.string.permission_granted else R.string.permission_not_granted),
+                 buttonText = stringResource(if (isNotificationPermissionGranted) R.string.permission_manage else R.string.permission_grant),
+                 onAction = { if (isNotificationPermissionGranted) PermissionUtils.openAppPermissionSettings(context) else onRequestNotificationPermission() },
+                 actionEnabled = true,
+             )
+ 
+             Spacer(modifier = Modifier.height(8.dp))
+ 
+             PermissionRow(
+                 label = stringResource(R.string.permission_notification_listener),
+                 rationale = stringResource(R.string.permission_notification_listener_rationale),
+                 isEnabled = isNotificationListenerEnabled,
+                 statusText = stringResource(if (isNotificationListenerEnabled) R.string.permission_enabled else R.string.permission_not_granted),
+                 buttonText = stringResource(if (isNotificationListenerEnabled) R.string.permission_manage else R.string.permission_enable),
+                 onAction = { PermissionUtils.openNotificationListenerSettings(context) },
+                 actionEnabled = true,
+             )
+ 
+             Spacer(modifier = Modifier.height(8.dp))
+ 
+             PermissionRow(
+                 label = stringResource(R.string.permission_camera),
+                 rationale = stringResource(R.string.permission_camera_rationale),
+                 isEnabled = isCameraPermissionGranted,
+                 statusText = stringResource(if (isCameraPermissionGranted) R.string.permission_granted else R.string.permission_not_granted),
+                 buttonText = stringResource(if (isCameraPermissionGranted) R.string.permission_manage else R.string.permission_grant),
+                 onAction = { if (isCameraPermissionGranted) PermissionUtils.openAppPermissionSettings(context) else onRequestCameraPermission() },
+                 actionEnabled = true,
+             )
+ 
+             Spacer(modifier = Modifier.height(8.dp))
+ 
+             PermissionRow(
+                 label = stringResource(R.string.permission_location),
+                 rationale = stringResource(R.string.permission_location_rationale),
+                 isEnabled = isLocationPermissionGranted,
+                 statusText = stringResource(if (isLocationPermissionGranted) R.string.permission_granted else R.string.permission_not_granted),
+                 buttonText = stringResource(if (isLocationPermissionGranted) R.string.permission_manage else R.string.permission_grant),
+                 onAction = { if (isLocationPermissionGranted) PermissionUtils.openAppPermissionSettings(context) else onRequestLocationPermission() },
+                 actionEnabled = true,
+             )
+ 
+             // Background Location is geofence-only; rendered via a flavor seam (gms only).
+             // The gms seam owns its own leading spacer so foss shows no dangling gap.
+             BackgroundLocationPermissionRow()
+ 
+             Spacer(modifier = Modifier.height(16.dp))
+ 
+             // ---- Optional ----
+             PermissionSectionHeader(
+                 title = stringResource(R.string.permission_section_optional_title),
+                 subtitle = stringResource(R.string.permission_section_optional_subtitle),
+             )
+             PermissionRow(
+                 label = stringResource(R.string.permission_microphone),
+                 rationale = stringResource(R.string.permission_microphone_rationale),
+                 isEnabled = isMicrophonePermissionGranted,
+                 statusText = stringResource(if (isMicrophonePermissionGranted) R.string.permission_granted else R.string.permission_not_granted),
+                 buttonText = stringResource(if (isMicrophonePermissionGranted) R.string.permission_manage else R.string.permission_grant),
+                 onAction = { if (isMicrophonePermissionGranted) PermissionUtils.openAppPermissionSettings(context) else onRequestMicrophonePermission() },
+                 actionEnabled = true,
+             )
+         }
+     }
+ }
+ 
+ @Composable
+ internal fun PermissionRow(
+     label: String,
+     rationale: String,
+     isEnabled: Boolean,
+     buttonText: String,
+     onAction: () -> Unit,
+     actionEnabled: Boolean,
+     spokenButtonText: String = buttonText,
+     statusText: String? = null,
++    pending: Boolean = false,
+ ) {
+     Row(
+         modifier =
+             Modifier
+                 .fillMaxWidth()
+                 .padding(vertical = 4.dp),
+         verticalAlignment = Alignment.CenterVertically,
+     ) {
+         // Decorative: the button says the state ("Granted", "Grant", ...), or a [spokenButtonText] does
+         Icon(
+-            imageVector = if (isEnabled) Icons.Default.CheckCircle else Icons.Default.Error,
++            imageVector = when {
++                isEnabled -> Icons.Default.CheckCircle
++                pending -> Icons.Default.Warning
++                else -> Icons.Default.Error
++            },
+             contentDescription = null,
+-            tint = if (isEnabled) enabledColor() else disabledColor(),
++            tint = when {
++                isEnabled -> enabledColor()
++                pending -> MaterialTheme.colorScheme.tertiary
++                else -> disabledColor()
++            },
+             modifier = Modifier.size(24.dp),
+         )
+         Spacer(modifier = Modifier.width(8.dp))
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt
 --- a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/ui/screens/settings/ProtectedAppPicker.kt
