@@ -454,10 +454,10 @@ index 3f262d37d32f84fd35e991cc55b8d6261e058c45..609d7b7767e39232a0db2d9bd27ee599
  }
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..b1f984766b2a45fdb5a2410fd3aa224445a1d036
+index 0000000000000000000000000000000000000000..2d16c4f9f0903ce8f3ba3cc19f3c7bb1cc3a254d
 --- /dev/null
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/BrcReverseConnection.kt
-@@ -0,0 +1,569 @@
+@@ -0,0 +1,576 @@
 +package com.danielealbano.androidremotecontrolmcp.services.mcp
 +
 +import android.content.Context
@@ -573,13 +573,20 @@ index 0000000000000000000000000000000000000000..b1f984766b2a45fdb5a2410fd3aa2244
 +    }
 +
 +    private fun removalCall(action: String, credential: String, body: JSONObject): JSONObject {
-+        val req = Request.Builder().url("$BASE/device/unregister/$action")
-+            .header("Authorization", "Bearer $credential")
-+            .post(body.toString().toRequestBody(json)).build()
-+        return remote.newCall(req).execute().use {
-+            check(it.isSuccessful)
-+            JSONObject(readBounded(it, 8192))
-+        }
++        val result = callArcRemovalRoute(action, { path ->
++            val req = Request.Builder().url("$BASE$path")
++                .header("Authorization", "Bearer $credential")
++                .post(body.toString().toRequestBody(json)).build()
++            remote.newCall(req).execute().use {
++                RemovalHttpReply(it.code, readBounded(it, 8192))
++            }
++        }, { response ->
++            runCatching {
++                val error = JSONObject(response)
++                error.length() == 1 && error.optString("error") == "not_found"
++            }.getOrDefault(false)
++        })
++        return JSONObject(result)
 +    }
 +
 +    private fun removalStorage(c: Context) = object : RemovalStorage {
@@ -1439,10 +1446,10 @@ index 0fa251547b93cd01e578a2af271023eab21f6a27..ed4e697ade04c1a45e76f5ac2d45a431
          private fun registerAccessibilityToolBundle(
 diff --git a/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemoval.kt b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemoval.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..12ce5d92d1b716cc384c992c574a86d6997ce55a
+index 0000000000000000000000000000000000000000..85f1956e08e8c34993ea6f38f5329be35554ed5b
 --- /dev/null
 +++ b/app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemoval.kt
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,58 @@
 +package com.danielealbano.androidremotecontrolmcp.services.mcp
 +
 +internal data class RemovalReceipt(val operationId: String, val proof: String) {
@@ -1453,6 +1460,25 @@ index 0000000000000000000000000000000000000000..12ce5d92d1b716cc384c992c574a86d6
 +}
 +
 +internal enum class RemovalOutcome { ACTIVE, COMPLETE, FORCED }
++
++internal data class RemovalHttpReply(val status: Int, val body: String)
++
++/** Prefer ARC's own route; retry only an explicit old gateway route-missing reply. */
++internal fun callArcRemovalRoute(
++    action: String,
++    send: (String) -> RemovalHttpReply,
++    isMissingRoute: (String) -> Boolean,
++): String {
++    require(action == "begin" || action == "status" || action == "ack")
++    val primary = send("/arc/device/unregister/$action")
++    val response = if (primary.status == 404 && isMissingRoute(primary.body)) {
++        send("/device/unregister/$action")
++    } else {
++        primary
++    }
++    check(response.status in 200..299)
++    return response.body
++}
 +
 +internal interface RemovalStorage {
 +    fun requested(): Boolean
@@ -3998,10 +4024,10 @@ index 0000000000000000000000000000000000000000..cd2d5ea74f59227bc351d5914aafffd1
 +}
 diff --git a/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..afdadf3e349deead25554a0a32553f801338ed1b
+index 0000000000000000000000000000000000000000..461e98e608c159167f7aff6f2f90c859453e102a
 --- /dev/null
 +++ b/app/src/test/kotlin/com/danielealbano/androidremotecontrolmcp/services/mcp/RegistrationRemovalTest.kt
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,142 @@
 +package com.danielealbano.androidremotecontrolmcp.services.mcp
 +
 +import org.junit.jupiter.api.Assertions.*
@@ -4091,6 +4117,54 @@ index 0000000000000000000000000000000000000000..afdadf3e349deead25554a0a32553f80
 +        assertEquals(RemovalOutcome.FORCED, synchronizeRemoval(s, r))
 +        assertEquals(1, r.offers); assertEquals(2, r.acks); assertNull(s.saved)
 +    }
++    private val missing = """{"error":"not_found"}"""
++    private val routeMissing: (String) -> Boolean = { it == missing }
++
++    @Test fun eachRemovalActionPrefersArcRoute() {
++        for (action in listOf("begin", "status", "ack")) {
++            val paths = mutableListOf<String>()
++            val result = callArcRemovalRoute(action, { path ->
++                paths += path
++                RemovalHttpReply(200, "ok")
++            }, routeMissing)
++            assertEquals("ok", result)
++            assertEquals(listOf("/arc/device/unregister/$action"), paths)
++        }
++    }
++
++    @Test fun onlyExplicitMissingArcRouteUsesLegacyPath() {
++        val paths = mutableListOf<String>()
++        val result = callArcRemovalRoute("ack", { path ->
++            paths += path
++            if (paths.size == 1) RemovalHttpReply(404, missing) else RemovalHttpReply(200, "ok")
++        }, routeMissing)
++        assertEquals("ok", result)
++        assertEquals(listOf("/arc/device/unregister/ack", "/device/unregister/ack"), paths)
++    }
++
++    @Test fun failedOrAmbiguousRequestsAreNotRepeatedOnLegacyPath() {
++        for (status in listOf(301, 400, 401, 403, 409, 429, 500, 503)) {
++            var calls = 0
++            assertThrows(IllegalStateException::class.java) {
++                callArcRemovalRoute("begin", { calls++; RemovalHttpReply(status, missing) }, routeMissing)
++            }
++            assertEquals(1, calls)
++        }
++        var calls = 0
++        assertThrows(IllegalStateException::class.java) {
++            callArcRemovalRoute("ack", { calls++; RemovalHttpReply(404, "unrelated error") }, routeMissing)
++        }
++        assertEquals(1, calls)
++        calls = 0
++        assertThrows(java.io.IOException::class.java) {
++            callArcRemovalRoute("begin", { calls++; throw java.io.IOException("ambiguous response") }, routeMissing)
++        }
++        assertEquals(1, calls)
++        assertThrows(IllegalArgumentException::class.java) {
++            callArcRemovalRoute("unexpected", { error("must not dispatch") }, routeMissing)
++        }
++    }
++
 +    @Test fun malformedReceiptRejected() {
 +        assertThrows(IllegalArgumentException::class.java) { RemovalReceipt("wrong", ticket.proof) }
 +        assertThrows(IllegalArgumentException::class.java) { RemovalReceipt(ticket.operationId, "device") }
